@@ -4,6 +4,18 @@
 
 ### Native Rust
 
+- Dispatch CPU f32 matrix multiplication to safe SIMD microkernels, with
+  packed right-hand panels for large products and scalar tail handling.
+- Add optional WGPU matrix products and tiled attention, first-order
+  attention gradients, decoder device selection and the `tf-accelerate`
+  tool for device discovery, numerical checks and end-to-end timings.
+
+- Add byte-level BPE, vocabulary-based WordPiece, differentiable embeddings
+  and a decoder-only Transformer with tied output weights, RoPE, RMSNorm and SwiGLU.
+- Train on right-padded token batches with accumulated, globally clipped gradients.
+  Resume AdamW from a versioned checkpoint and generate UTF-8 text with a KV
+  cache, temperature, top-k and nucleus sampling using `tf-text`.
+
 - Compose fitted feature pipelines with imputation, one-hot encoding,
   polynomials, scaling and PCA. Persist the transforms with the estimator.
 - Add stratified folds and reproducible grid and randomized search. The CLI

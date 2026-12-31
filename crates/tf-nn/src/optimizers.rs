@@ -234,3 +234,30 @@ impl Optimizer for RMSprop {
         Ok(())
     }
 }
+
+// Checkpoints use stable parameter order instead of process-local variable IDs.
+impl Adam {
+    pub(crate) fn iterations(&self) -> u64 {
+        self.step
+    }
+    pub(crate) fn moments(&self, var: &Variable) -> Result<(Vec<f32>, Vec<f32>)> {
+        let values = |map: &HashMap<TensorId, Tensor>| match map.get(&var.id()) {
+            Some(t) => t.to_vec(),
+            None if self.step == 0 => Ok(vec![0.; var.shape().numel()]),
+            _ => Err(crate::sequence::invalid("missing optimizer state")),
+        };
+        Ok((values(&self.m)?, values(&self.v)?))
+    }
+    pub(crate) fn restore_moments(
+        &mut self,
+        step: u64,
+        var: &Variable,
+        m: Vec<f32>,
+        v: Vec<f32>,
+    ) -> Result<()> {
+        self.step = step;
+        self.m.insert(var.id(), Tensor::from_vec(m, var.shape())?);
+        self.v.insert(var.id(), Tensor::from_vec(v, var.shape())?);
+        Ok(())
+    }
+}
