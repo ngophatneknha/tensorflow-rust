@@ -1,0 +1,31 @@
+# Changelog
+
+## Unreleased · 0.1 preview
+
+### Training and differentiation
+
+- Build graphs with shared layers, branches and several inputs and outputs in Rust
+  and Python. Gradients accumulate through slices and repeated concatenation inputs.
+- Train the [residual CNN](docs/05-functional-training.md) with optional batch
+  prefetch and TensorBoard scalar logs. The data is generated locally.
+- Fix shared-variable updates, binary accuracy, gradients for extreme logits,
+  and reuse of non-persistent gradient tapes.
+
+### Changes to existing calls
+
+- MSE and binary cross-entropy align `[N]` and `[N, 1]` per sample. Other mismatched
+  target shapes fail early. Use `bce_logits` when the model returns logits.
+- Python `item()` and `to_list()` return native integers and booleans for those
+  dtypes. Two integer tensors use checked elementwise arithmetic. Division
+  truncates toward zero. Overflow and division by zero return errors.
+  Mixed integer widths produce int64. Floating point equality is exact.
+- Version 1 JSON weights require matching shapes, dtypes and names in model order.
+  Recreate the same layer names before loading. Automatically numbered variables
+  match by position. Saving rejects non-finite weights and replaces the previous
+  file only after the new file has been written and synced.
+
+### Distribution
+
+- Install the Python extension from source on CPython 3.9–3.13 with a Rust toolchain.
+  Wheels include type signatures and the Apache-2.0 license.
+- See [verification notes](docs/06-quality.md) for reference checks and limits.

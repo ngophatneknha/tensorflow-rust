@@ -6,8 +6,14 @@ pub enum Initializer {
     Zeros,
     Ones,
     Constant(f32),
-    RandomNormal { mean: f32, std: f32 },
-    RandomUniform { low: f32, high: f32 },
+    RandomNormal {
+        mean: f32,
+        std: f32,
+    },
+    RandomUniform {
+        low: f32,
+        high: f32,
+    },
     /// Xavier / Glorot uniform: `U(-sqrt(6 / (fan_in + fan_out)), +sqrt(6 / (fan_in + fan_out)))`.
     GlorotUniform,
     /// Kaiming / He normal: `N(0, sqrt(2 / fan_in))`.

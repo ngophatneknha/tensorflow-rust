@@ -113,20 +113,22 @@ pub fn f32_to_f16(x: f32) -> u16 {
         if new_exp < -10 {
             return sign; // Underflow to 0
         }
-        let mantissa = (frac | 0x0080_0000) >> (1 - new_exp);
-        let round = (mantissa + 0x1000) >> 13;
-        return sign | (round as u16);
+        // Keep every discarded bit until rounding, including subnormal ties.
+        let shift = (14 - new_exp) as u32;
+        return sign | round_to_even(frac | 0x0080_0000, shift);
     }
 
-    let round_frac = frac + 0x1000;
-    if round_frac >= 0x0080_0000 {
-        let bumped_exp = new_exp + 1;
-        if bumped_exp >= 31 {
-            return sign | 0x7c00;
-        }
-        return sign | ((bumped_exp as u16) << 10);
-    }
-    sign | ((new_exp as u16) << 10) | ((round_frac >> 13) as u16)
+    // A rounded mantissa of 1024 carries into the exponent (possibly +inf).
+    sign | (((new_exp as u16) << 10) + round_to_even(frac, 13))
+}
+
+#[inline]
+fn round_to_even(bits: u32, shift: u32) -> u16 {
+    let retained = bits >> shift;
+    let discarded = bits & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let round_up = discarded > half || (discarded == half && retained & 1 == 1);
+    retained as u16 + u16::from(round_up)
 }
 
 /// Convert IEEE-754 binary16 (`float16`) bits to `f32`.

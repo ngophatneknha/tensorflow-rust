@@ -3,6 +3,7 @@ name = "tf-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Core N-dimensional Tensor, Shape, Broadcasting, and extensible Compute Backend for tensorflow-rust"
 
 [dependencies]

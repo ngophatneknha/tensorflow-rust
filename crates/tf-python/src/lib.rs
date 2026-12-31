@@ -2,13 +2,15 @@ use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyEllipsis, PyList, PySlice, PyTuple};
+use pyo3::IntoPyObjectExt;
 use std::sync::{Arc, Mutex};
 use tf_autograd::{DualTensor, GradientTape, TensorId, TrackedTensor, Variable};
 use tf_core::{BFCAllocator, CpuBuffer, DType, Padding, SliceArg, Tensor, TfError};
 use tf_nn::{
-    Activation, Adam, BinaryCrossentropy, CategoricalCrossentropy, Conv2D, Dense, Dropout, Flatten,
-    LayerNorm, Loss, MaxPool2D, MeanSquaredError, Optimizer, RMSprop, Sequential,
-    SparseCategoricalCrossentropy, SGD,
+    Activation, ActivationLayer, Adam, BinaryCrossentropy, CategoricalCrossentropy, Conv2D, Dense,
+    Dropout, FitOptions, Flatten, FunctionalModel, Layer, LayerNorm, Loss, MaxPool2D,
+    MeanSquaredError, Model, Optimizer, RMSprop, Sequential, SparseCategoricalCrossentropy,
+    SymbolicNode, SGD,
 };
 
 fn to_py_err(e: TfError) -> PyErr {
@@ -47,35 +49,35 @@ fn parse_activation(name: Option<&str>) -> PyResult<Activation> {
 fn try_extract_from_buffer(obj: &Bound<'_, PyAny>) -> Option<PyResult<Tensor>> {
     let py = obj.py();
     if let Ok(buf) = PyBuffer::<f32>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<f64>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_f64(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<i64>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_i64(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<i32>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_i32(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<u8>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         let is_bool = buf.format().to_bytes() == b"?";
         return Some(buf.to_vec(py).and_then(|v| {
             if is_bool {
@@ -89,24 +91,26 @@ fn try_extract_from_buffer(obj: &Bound<'_, PyAny>) -> Option<PyResult<Tensor>> {
     None
 }
 
-/// Recursively extract nested Python numbers/lists into flat `Vec<f64>` and `shape`.
-fn extract_nested(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>, Vec<usize>, bool)> {
-    if let Ok(b) = obj.extract::<bool>() {
-        return Ok((vec![if b { 1.0 } else { 0.0 }], vec![], true));
+/// Keep Python integers out of floating point intermediates when importing int64.
+fn extract_nested<T>(
+    obj: &Bound<'_, PyAny>,
+    scalar: fn(&Bound<'_, PyAny>) -> PyResult<T>,
+    depth: usize,
+) -> PyResult<(Vec<T>, Vec<usize>, bool)> {
+    if depth > 64 {
+        return Err(PyValueError::new_err(
+            "Tensor input nesting exceeds 64 levels",
+        ));
     }
-    if let Ok(val) = obj.extract::<f64>() {
-        return Ok((vec![val], vec![], false));
-    }
-    if let Ok(list) = obj.downcast::<PyList>() {
-        let len = list.len();
-        if len == 0 {
-            return Ok((vec![], vec![0], false));
-        }
+    if obj.downcast::<pyo3::types::PySequence>().is_ok()
+        && !obj.is_instance_of::<pyo3::types::PyString>()
+    {
+        let len = obj.len()?;
         let mut flat = Vec::new();
         let mut inner_shape: Option<Vec<usize>> = None;
-        let mut all_bool = true;
-        for item in list.iter() {
-            let (sub_flat, sub_shape, sub_bool) = extract_nested(&item)?;
+        let mut all_bool = len != 0;
+        for item in obj.try_iter()? {
+            let (sub_flat, sub_shape, sub_bool) = extract_nested(&item?, scalar, depth + 1)?;
             all_bool &= sub_bool;
             match &inner_shape {
                 None => inner_shape = Some(sub_shape),
@@ -127,70 +131,49 @@ fn extract_nested(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>, Vec<usize>, boo
         return Ok((flat, shape, all_bool));
     }
     if obj.hasattr("tolist")? {
-        let as_list = obj.call_method0("tolist")?;
-        return extract_nested(&as_list);
+        return extract_nested(&obj.call_method0("tolist")?, scalar, depth + 1);
     }
-    if let Ok(seq) = obj.extract::<Vec<f64>>() {
-        let n = seq.len();
-        return Ok((seq, vec![n], false));
-    }
-    Err(PyValueError::new_err(
-        "Expected a number, bool, nested Python list, or PEP-3118 buffer (NumPy array / memoryview)",
+    Ok((
+        vec![scalar(obj)?],
+        vec![],
+        obj.is_instance_of::<pyo3::types::PyBool>(),
     ))
 }
 
-fn to_nested_py_f64(py: Python<'_>, data: &[f64], shape: &[usize]) -> PyResult<PyObject> {
+fn to_nested_py<'py, T: Copy + IntoPyObject<'py>>(
+    py: Python<'py>,
+    data: &[T],
+    shape: &[usize],
+) -> PyResult<PyObject> {
     if shape.is_empty() {
-        return Ok(data[0].into_pyobject(py)?.into_any().unbind());
+        return data[0].into_py_any(py);
     }
     if shape.len() == 1 {
-        let list = PyList::new(py, data)?;
-        return Ok(list.into_any().unbind());
+        return Ok(PyList::new(py, data.iter().copied())?.into_any().unbind());
     }
-    let dim = shape[0];
     let stride: usize = shape[1..].iter().product();
-    let mut items = Vec::with_capacity(dim);
-    for i in 0..dim {
-        let sub = to_nested_py_f64(py, &data[i * stride..(i + 1) * stride], &shape[1..])?;
-        items.push(sub);
+    let mut items = Vec::with_capacity(shape[0]);
+    for i in 0..shape[0] {
+        items.push(to_nested_py(
+            py,
+            &data[i * stride..(i + 1) * stride],
+            &shape[1..],
+        )?);
     }
     Ok(PyList::new(py, items)?.into_any().unbind())
 }
 
-fn to_nested_py_f32(py: Python<'_>, data: &[f32], shape: &[usize]) -> PyResult<PyObject> {
-    if shape.is_empty() {
-        return Ok(data[0].into_pyobject(py)?.into_any().unbind());
+fn scalar_item(py: Python<'_>, t: &Tensor) -> PyResult<PyObject> {
+    if t.numel() != 1 {
+        return Err(PyValueError::new_err("item requires exactly one element"));
     }
-    if shape.len() == 1 {
-        let list = PyList::new(py, data)?;
-        return Ok(list.into_any().unbind());
+    match t.dtype() {
+        DType::I64 | DType::I32 | DType::U8 => {
+            t.to_vec_i64().map_err(to_py_err)?[0].into_py_any(py)
+        }
+        DType::Bool => t.to_vec_bool().map_err(to_py_err)?[0].into_py_any(py),
+        _ => t.to_scalar_f64().map_err(to_py_err)?.into_py_any(py),
     }
-    let dim = shape[0];
-    let stride: usize = shape[1..].iter().product();
-    let mut items = Vec::with_capacity(dim);
-    for i in 0..dim {
-        let sub = to_nested_py_f32(py, &data[i * stride..(i + 1) * stride], &shape[1..])?;
-        items.push(sub);
-    }
-    Ok(PyList::new(py, items)?.into_any().unbind())
-}
-
-fn to_nested_py_bool(py: Python<'_>, data: &[bool], shape: &[usize]) -> PyResult<PyObject> {
-    if shape.is_empty() {
-        return Ok(data[0].into_pyobject(py)?.to_owned().into_any().unbind());
-    }
-    if shape.len() == 1 {
-        let list = PyList::new(py, data)?;
-        return Ok(list.into_any().unbind());
-    }
-    let dim = shape[0];
-    let stride: usize = shape[1..].iter().product();
-    let mut items = Vec::with_capacity(dim);
-    for i in 0..dim {
-        let sub = to_nested_py_bool(py, &data[i * stride..(i + 1) * stride], &shape[1..])?;
-        items.push(sub);
-    }
-    Ok(PyList::new(py, items)?.into_any().unbind())
 }
 
 fn coerce_tracked_with_dtype(
@@ -220,13 +203,25 @@ fn coerce_tracked_with_dtype(
         return Ok(TrackedTensor::constant(t));
     }
     // Fallback to nested Python list / scalar
-    let (data_f64, shape, all_bool) = extract_nested(obj)?;
+    if dtype == Some(DType::I64) {
+        let (values, shape, _) = extract_nested(
+            obj,
+            |v| {
+                if v.is_instance_of::<pyo3::types::PyFloat>() {
+                    Ok(v.extract::<f64>()? as i64)
+                } else {
+                    v.extract::<i64>()
+                }
+            },
+            0,
+        )?;
+        return Ok(TrackedTensor::constant(
+            Tensor::from_vec_i64(values, shape).map_err(to_py_err)?,
+        ));
+    }
+    let (data_f64, shape, all_bool) = extract_nested(obj, |v| v.extract::<f64>(), 0)?;
     let tensor = match dtype {
         Some(DType::F64) => Tensor::from_vec_f64(data_f64, shape).map_err(to_py_err)?,
-        Some(DType::I64) => {
-            Tensor::from_vec_i64(data_f64.into_iter().map(|x| x as i64).collect(), shape)
-                .map_err(to_py_err)?
-        }
         Some(DType::I32) => {
             Tensor::from_vec_i32(data_f64.into_iter().map(|x| x as i32).collect(), shape)
                 .map_err(to_py_err)?
@@ -250,6 +245,19 @@ fn coerce_tracked_with_dtype(
             .map_err(to_py_err)?,
     };
     Ok(TrackedTensor::constant(tensor))
+}
+
+// Python integers otherwise go through the default float32 constructor.
+fn operand(obj: &Bound<'_, PyAny>, dtype: DType) -> PyResult<TrackedTensor> {
+    if dtype.is_integer() && obj.is_instance_of::<pyo3::types::PyInt>() {
+        let value = match dtype {
+            DType::I32 => Tensor::from_vec_i32(vec![obj.extract()?], []),
+            DType::U8 => Tensor::from_vec_u8(vec![obj.extract()?], []),
+            _ => Tensor::from_vec_i64(vec![obj.extract()?], []),
+        };
+        return Ok(TrackedTensor::constant(value.map_err(to_py_err)?));
+    }
+    coerce_tracked(obj)
 }
 
 fn coerce_tracked(obj: &Bound<'_, PyAny>) -> PyResult<TrackedTensor> {
@@ -287,52 +295,45 @@ fn parse_single_slice_arg(item: &Bound<'_, PyAny>) -> PyResult<SliceArg> {
 
 fn tensor_raw_bytes<'py>(py: Python<'py>, t: &Tensor) -> PyResult<Bound<'py, PyBytes>> {
     let c = t.contiguous().map_err(to_py_err)?;
-    let n = c.numel();
-    match c.dtype() {
-        DType::F32 => {
-            let v = c.to_vec().map_err(to_py_err)?;
-            let bytes = unsafe {
-                std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<f32>())
-            };
-            Ok(PyBytes::new(py, bytes))
-        }
-        DType::F64 => {
-            let v = c.to_vec_f64().map_err(to_py_err)?;
-            let bytes = unsafe {
-                std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<f64>())
-            };
-            Ok(PyBytes::new(py, bytes))
-        }
-        DType::I64 => {
-            let v = c.to_vec_i64().map_err(to_py_err)?;
-            let bytes = unsafe {
-                std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<i64>())
-            };
-            Ok(PyBytes::new(py, bytes))
-        }
-        DType::I32 => {
-            let v: Vec<i32> = c.to_vec_i64().map_err(to_py_err)?.into_iter().map(|x| x as i32).collect();
-            let bytes = unsafe {
-                std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<i32>())
-            };
-            Ok(PyBytes::new(py, bytes))
-        }
-        DType::U8 => {
-            let v: Vec<u8> = c.to_vec_i64().map_err(to_py_err)?.into_iter().map(|x| x as u8).collect();
-            Ok(PyBytes::new(py, &v))
-        }
-        DType::Bool => {
-            let v: Vec<u8> = c.to_vec_bool().map_err(to_py_err)?.into_iter().map(|b| b as u8).collect();
-            Ok(PyBytes::new(py, &v))
-        }
-        DType::F16 | DType::BF16 => {
-            let v = c.to_vec().map_err(to_py_err)?;
-            let bytes = unsafe {
-                std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<f32>())
-            };
-            Ok(PyBytes::new(py, bytes))
-        }
-    }
+    let bytes: Vec<u8> = match c.dtype() {
+        DType::F32 | DType::F16 | DType::BF16 => c
+            .to_vec()
+            .map_err(to_py_err)?
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect(),
+        DType::F64 => c
+            .to_vec_f64()
+            .map_err(to_py_err)?
+            .into_iter()
+            .flat_map(f64::to_ne_bytes)
+            .collect(),
+        DType::I64 => c
+            .to_vec_i64()
+            .map_err(to_py_err)?
+            .into_iter()
+            .flat_map(i64::to_ne_bytes)
+            .collect(),
+        DType::I32 => c
+            .to_vec_i64()
+            .map_err(to_py_err)?
+            .into_iter()
+            .flat_map(|x| (x as i32).to_ne_bytes())
+            .collect(),
+        DType::U8 => c
+            .to_vec_i64()
+            .map_err(to_py_err)?
+            .into_iter()
+            .map(|x| x as u8)
+            .collect(),
+        DType::Bool => c
+            .to_vec_bool()
+            .map_err(to_py_err)?
+            .into_iter()
+            .map(u8::from)
+            .collect(),
+    };
+    Ok(PyBytes::new(py, &bytes))
 }
 
 /// Python Tensor (`tf.Tensor`), supporting Multi-DType, PEP-3118 buffer import,
@@ -380,17 +381,21 @@ impl PyTensor {
     fn to_list(&self, py: Python<'_>) -> PyResult<PyObject> {
         let t = self.inner.tensor();
         match t.dtype() {
+            DType::I64 | DType::I32 | DType::U8 => {
+                let vals = t.to_vec_i64().map_err(to_py_err)?;
+                to_nested_py(py, &vals, t.dims())
+            }
             DType::F64 => {
                 let vals = t.to_vec_f64().map_err(to_py_err)?;
-                to_nested_py_f64(py, &vals, t.dims())
+                to_nested_py(py, &vals, t.dims())
             }
             DType::Bool => {
                 let vals = t.to_vec_bool().map_err(to_py_err)?;
-                to_nested_py_bool(py, &vals, t.dims())
+                to_nested_py(py, &vals, t.dims())
             }
             _ => {
                 let vals = t.to_vec().map_err(to_py_err)?;
-                to_nested_py_f32(py, &vals, t.dims())
+                to_nested_py(py, &vals, t.dims())
             }
         }
     }
@@ -402,9 +407,9 @@ impl PyTensor {
 
     /// Export as a NumPy `ndarray` via raw buffer (requires `numpy` installed in Python).
     fn numpy(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let np = py
-            .import("numpy")
-            .map_err(|_| PyImportError::new_err("numpy is not installed; use .to_list() or .to_bytes()"))?;
+        let np = py.import("numpy").map_err(|_| {
+            PyImportError::new_err("numpy is not installed; use .to_list() or .to_bytes()")
+        })?;
         let raw = tensor_raw_bytes(py, self.inner.tensor())?;
         let np_dtype = match self.inner.dtype() {
             DType::F32 | DType::F16 | DType::BF16 => "float32",
@@ -419,8 +424,8 @@ impl PyTensor {
         Ok(reshaped.call_method0("copy")?.unbind())
     }
 
-    fn item(&self) -> PyResult<f64> {
-        self.inner.tensor().to_scalar_f64().map_err(to_py_err)
+    fn item(&self, py: Python<'_>) -> PyResult<PyObject> {
+        scalar_item(py, self.inner.tensor())
     }
 
     fn reshape(&self, shape: Vec<isize>) -> PyResult<Self> {
@@ -439,23 +444,9 @@ impl PyTensor {
     fn matmul(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         let rhs = coerce_tracked(other)?;
         let lhs = self.inner.clone();
-        // Only release GIL when no thread-local tape is needed or wait — note GradientTape
-        // uses thread_local!, so keep recording on calling thread if a tape is active;
-        // raw heavy tensor matmul runs cleanly in Rust.
-        let out = py
-            .allow_threads(|| lhs.tensor().matmul(rhs.tensor()))
-            .map_err(to_py_err)?;
-        // Record on tape on the Python thread if any tape is watching
-        let tracked = if lhs.tensor().dtype() == DType::F32 && rhs.tensor().dtype() == DType::F32 {
-            // Re-use already computed result if no tape? Actually `lhs.matmul(&rhs)` is cheap when small;
-            // to keep tape recording 100% consistent without double compute, we only use allow_threads
-            // for pure tensor compute when shapes are large and record via custom/direct path.
-            let _ = out;
-            lhs.matmul(&rhs).map_err(to_py_err)?
-        } else {
-            TrackedTensor::constant(out)
-        };
-        Ok(Self { inner: tracked })
+        // allow_threads releases the GIL on this thread, preserving thread-local tapes.
+        let inner = py.allow_threads(|| lhs.matmul(&rhs)).map_err(to_py_err)?;
+        Ok(Self { inner })
     }
 
     fn relu(&self) -> PyResult<Self> {
@@ -510,6 +501,10 @@ impl PyTensor {
     #[pyo3(signature = (axis = None, keepdims = false))]
     fn sum(&self, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
         let out = match axis {
+            None if keepdims => {
+                let axes: Vec<_> = (0..self.inner.rank() as isize).collect();
+                self.inner.sum_axes(&axes, true).map_err(to_py_err)?
+            }
             None => self.inner.sum().map_err(to_py_err)?,
             Some(ax) => self.inner.sum_axes(&[ax], keepdims).map_err(to_py_err)?,
         };
@@ -519,6 +514,10 @@ impl PyTensor {
     #[pyo3(signature = (axis = None, keepdims = false))]
     fn mean(&self, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
         let out = match axis {
+            None if keepdims => {
+                let axes: Vec<_> = (0..self.inner.rank() as isize).collect();
+                self.inner.mean_axes(&axes, true).map_err(to_py_err)?
+            }
             None => self.inner.mean().map_err(to_py_err)?,
             Some(ax) => self.inner.mean_axes(&[ax], keepdims).map_err(to_py_err)?,
         };
@@ -550,7 +549,7 @@ impl PyTensor {
     }
 
     fn __gt__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         let out = self
             .inner
             .tensor()
@@ -563,7 +562,7 @@ impl PyTensor {
     }
 
     fn __lt__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         let out = self
             .inner
             .tensor()
@@ -576,56 +575,56 @@ impl PyTensor {
     }
 
     fn __add__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: self.inner.add(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __radd__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let lhs = coerce_tracked(other)?;
+        let lhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: lhs.add(&self.inner).map_err(to_py_err)?,
         })
     }
 
     fn __sub__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: self.inner.sub(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __rsub__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let lhs = coerce_tracked(other)?;
+        let lhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: lhs.sub(&self.inner).map_err(to_py_err)?,
         })
     }
 
     fn __mul__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: self.inner.mul(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __rmul__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let lhs = coerce_tracked(other)?;
+        let lhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: lhs.mul(&self.inner).map_err(to_py_err)?,
         })
     }
 
     fn __truediv__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: self.inner.div(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __rtruediv__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let lhs = coerce_tracked(other)?;
+        let lhs = operand(other, self.inner.dtype())?;
         Ok(Self {
             inner: lhs.div(&self.inner).map_err(to_py_err)?,
         })
@@ -713,8 +712,8 @@ impl PyVariable {
         .to_list(py)
     }
 
-    fn item(&self) -> PyResult<f64> {
-        self.inner.value().to_scalar_f64().map_err(to_py_err)
+    fn item(&self, py: Python<'_>) -> PyResult<PyObject> {
+        scalar_item(py, &self.inner.value())
     }
 
     fn assign(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -735,15 +734,15 @@ impl PyVariable {
 
     fn __add__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
         let lhs = self.inner.read();
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, lhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.add(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __radd__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-        let lhs = coerce_tracked(other)?;
         let rhs = self.inner.read();
+        let lhs = operand(other, rhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.add(&rhs).map_err(to_py_err)?,
         })
@@ -751,15 +750,15 @@ impl PyVariable {
 
     fn __sub__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
         let lhs = self.inner.read();
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, lhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.sub(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __rsub__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-        let lhs = coerce_tracked(other)?;
         let rhs = self.inner.read();
+        let lhs = operand(other, rhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.sub(&rhs).map_err(to_py_err)?,
         })
@@ -767,15 +766,15 @@ impl PyVariable {
 
     fn __mul__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
         let lhs = self.inner.read();
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, lhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.mul(&rhs).map_err(to_py_err)?,
         })
     }
 
     fn __rmul__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-        let lhs = coerce_tracked(other)?;
         let rhs = self.inner.read();
+        let lhs = operand(other, rhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.mul(&rhs).map_err(to_py_err)?,
         })
@@ -783,7 +782,7 @@ impl PyVariable {
 
     fn __truediv__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
         let lhs = self.inner.read();
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, lhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.div(&rhs).map_err(to_py_err)?,
         })
@@ -791,7 +790,7 @@ impl PyVariable {
 
     fn __matmul__(&self, other: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
         let lhs = self.inner.read();
-        let rhs = coerce_tracked(other)?;
+        let rhs = operand(other, lhs.dtype())?;
         Ok(PyTensor {
             inner: lhs.matmul(&rhs).map_err(to_py_err)?,
         })
@@ -874,7 +873,9 @@ impl PyGradientTape {
             tape.watch_variable(&v.inner);
             return Ok(());
         }
-        Err(PyValueError::new_err("watch() expects a Tensor or Variable"))
+        Err(PyValueError::new_err(
+            "watch() expects a Tensor or Variable",
+        ))
     }
 
     /// Compute differentiable gradients (preserving outer tape tracking for higher-order AD).
@@ -884,9 +885,10 @@ impl PyGradientTape {
         target: &PyTensor,
         sources: &Bound<'_, PyAny>,
     ) -> PyResult<PyObject> {
-        let tape = self.tape.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err("GradientTape was never entered via `with`")
-        })?;
+        let tape = self
+            .tape
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("GradientTape was never entered via `with`"))?;
         if let Ok(list) = sources.downcast::<PyList>() {
             let mut ids = Vec::with_capacity(list.len());
             for item in list.iter() {
@@ -913,17 +915,22 @@ impl PyGradientTape {
 
     /// Compute full Jacobian `[...target.shape, ...source.shape]`.
     fn jacobian(&self, target: &PyTensor, source: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-        let tape = self.tape.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err("GradientTape was never entered via `with`")
-        })?;
+        let tape = self
+            .tape
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("GradientTape was never entered via `with`"))?;
         let src_tracked = if let Ok(t) = source.extract::<PyRef<'_, PyTensor>>() {
             t.inner.clone()
         } else if let Ok(v) = source.extract::<PyRef<'_, PyVariable>>() {
             v.inner.read()
         } else {
-            return Err(PyValueError::new_err("jacobian source must be Tensor or Variable"));
+            return Err(PyValueError::new_err(
+                "jacobian source must be Tensor or Variable",
+            ));
         };
-        let jac = tape.jacobian(&target.inner, &src_tracked).map_err(to_py_err)?;
+        let jac = tape
+            .jacobian(&target.inner, &src_tracked)
+            .map_err(to_py_err)?;
         Ok(PyTensor {
             inner: TrackedTensor::constant(jac),
         })
@@ -999,6 +1006,40 @@ impl PyDualTensor {
     }
 }
 
+fn training_components(
+    loss: &str,
+    optimizer: &str,
+    learning_rate: f32,
+) -> PyResult<(Box<dyn Loss>, Box<dyn Optimizer>)> {
+    if !learning_rate.is_finite() || learning_rate < 0.0 {
+        return Err(PyValueError::new_err(
+            "learning_rate must be finite and nonnegative",
+        ));
+    }
+    let loss_box: Box<dyn Loss> = match loss.to_lowercase().as_str() {
+        "mse" | "mean_squared_error" => Box::new(MeanSquaredError),
+        "bce" | "binary_crossentropy" => Box::new(BinaryCrossentropy::new(false)),
+        "bce_logits" => Box::new(BinaryCrossentropy::new(true)),
+        "categorical_crossentropy" => Box::new(CategoricalCrossentropy::new(true)),
+        "sparse_categorical_crossentropy" => Box::new(SparseCategoricalCrossentropy::new(true)),
+        other => return Err(PyValueError::new_err(format!("Unknown loss '{other}'"))),
+    };
+    let opt_box: Box<dyn Optimizer> = match optimizer.to_lowercase().as_str() {
+        "sgd" => Box::new(SGD::new(learning_rate)),
+        "adam" => Box::new(Adam::new(learning_rate)),
+        "rmsprop" => Box::new(RMSprop::new(learning_rate)),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "Unknown optimizer '{other}'"
+            )));
+        }
+    };
+    Ok((loss_box, opt_box))
+}
+
+mod functional;
+use functional::{PyFunctional, PySharedLayer, PySymbolic};
+
 /// Keras-style Sequential model exposed to Python (`tf.keras.Sequential`) with GIL release on `fit` & `predict`.
 #[pyclass(name = "Sequential")]
 pub struct PySequential {
@@ -1021,6 +1062,9 @@ impl PySequential {
         out_features: usize,
         activation: Option<&str>,
     ) -> PyResult<()> {
+        if in_features == 0 || out_features == 0 {
+            return Err(PyValueError::new_err("Dense dimensions must be positive"));
+        }
         let act = parse_activation(activation)?;
         self.inner
             .lock()
@@ -1039,6 +1083,20 @@ impl PySequential {
         padding: &str,
         activation: Option<&str>,
     ) -> PyResult<()> {
+        if [
+            in_channels,
+            out_channels,
+            kernel_size.0,
+            kernel_size.1,
+            strides.0,
+            strides.1,
+        ]
+        .contains(&0)
+        {
+            return Err(PyValueError::new_err(
+                "Conv2D channels, kernel dimensions and strides must be positive",
+            ));
+        }
         let pad = parse_padding(padding)?;
         let act = parse_activation(activation)?;
         self.inner.lock().unwrap().add(Conv2D::new(
@@ -1059,6 +1117,11 @@ impl PySequential {
         strides: (usize, usize),
         padding: &str,
     ) -> PyResult<()> {
+        if [pool_size.0, pool_size.1, strides.0, strides.1].contains(&0) {
+            return Err(PyValueError::new_err(
+                "pool dimensions and strides must be positive",
+            ));
+        }
         let pad = parse_padding(padding)?;
         self.inner.lock().unwrap().add(MaxPool2D::new(
             [pool_size.0, pool_size.1],
@@ -1068,20 +1131,48 @@ impl PySequential {
         Ok(())
     }
 
+    fn add_activation(&self, activation: &str) -> PyResult<()> {
+        let act = parse_activation(Some(activation))?;
+        self.inner.lock().unwrap().add(ActivationLayer::new(act));
+        Ok(())
+    }
+
+    fn take_layer(&self) -> PyResult<PySharedLayer> {
+        let layer = self
+            .inner
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| PyValueError::new_err("empty layer spec"))?;
+        Ok(PySharedLayer {
+            layer: Arc::from(layer),
+        })
+    }
+
     fn add_flatten(&self) {
         self.inner.lock().unwrap().add(Flatten::new());
     }
 
-    fn add_dropout(&self, rate: f32) {
+    fn add_dropout(&self, rate: f32) -> PyResult<()> {
+        if !(0.0..1.0).contains(&rate) {
+            return Err(PyValueError::new_err("dropout rate must be in [0, 1)"));
+        }
         self.inner.lock().unwrap().add(Dropout::new(rate));
+        Ok(())
     }
 
     #[pyo3(signature = (features, epsilon = 1e-5))]
-    fn add_layer_norm(&self, features: usize, epsilon: f32) {
+    fn add_layer_norm(&self, features: usize, epsilon: f32) -> PyResult<()> {
+        if features == 0 || !epsilon.is_finite() || epsilon <= 0.0 {
+            return Err(PyValueError::new_err(
+                "features and epsilon must be positive and finite",
+            ));
+        }
         self.inner
             .lock()
             .unwrap()
             .add(LayerNorm::new(features, epsilon));
+        Ok(())
     }
 
     fn summary(&self) -> String {
@@ -1125,7 +1216,7 @@ impl PySequential {
         })
     }
 
-    #[pyo3(signature = (x, y, loss = "mse", optimizer = "adam", learning_rate = 0.001, epochs = 10, batch_size = 32, shuffle = true, verbose = false))]
+    #[pyo3(signature = (x, y, loss = "mse", optimizer = "adam", learning_rate = 0.001, epochs = 10, batch_size = 32, shuffle = true, verbose = false, prefetch = 0, log_dir = None))]
     #[allow(clippy::too_many_arguments)]
     fn fit(
         &self,
@@ -1139,40 +1230,30 @@ impl PySequential {
         batch_size: usize,
         shuffle: bool,
         verbose: bool,
+        prefetch: usize,
+        log_dir: Option<&str>,
     ) -> PyResult<Vec<f32>> {
         let x_t = coerce_tracked(x)?.into_tensor();
         let y_t = coerce_tracked(y)?.into_tensor();
-        let loss_box: Box<dyn Loss> = match loss.to_lowercase().as_str() {
-            "mse" | "mean_squared_error" => Box::new(MeanSquaredError),
-            "bce" | "binary_crossentropy" => Box::new(BinaryCrossentropy::new(false)),
-            "bce_logits" => Box::new(BinaryCrossentropy::new(true)),
-            "categorical_crossentropy" => Box::new(CategoricalCrossentropy::new(true)),
-            "sparse_categorical_crossentropy" => Box::new(SparseCategoricalCrossentropy::new(true)),
-            other => return Err(PyValueError::new_err(format!("Unknown loss '{other}'"))),
-        };
-        let mut opt_box: Box<dyn Optimizer> = match optimizer.to_lowercase().as_str() {
-            "sgd" => Box::new(SGD::new(learning_rate)),
-            "adam" => Box::new(Adam::new(learning_rate)),
-            "rmsprop" => Box::new(RMSprop::new(learning_rate)),
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown optimizer '{other}'"
-                )));
-            }
-        };
+        let (loss_box, mut opt_box) = training_components(loss, optimizer, learning_rate)?;
         let inner = Arc::clone(&self.inner);
         // Release the Python GIL during Rust multi-threaded training loop!
         let history = py
             .allow_threads(move || {
-                inner.lock().unwrap().fit(
-                    &x_t,
-                    &y_t,
+                Model::fit(
+                    &*inner.lock().unwrap(),
+                    &[x_t],
+                    &[y_t],
                     loss_box.as_ref(),
                     opt_box.as_mut(),
-                    epochs,
-                    batch_size,
-                    shuffle,
-                    verbose,
+                    FitOptions {
+                        epochs,
+                        batch_size,
+                        shuffle,
+                        verbose,
+                        prefetch,
+                        log_dir: log_dir.map(std::path::Path::new),
+                    },
                 )
             })
             .map_err(to_py_err)?;
@@ -1276,11 +1357,10 @@ fn set_seed(seed: u64) {
 
 #[pyfunction]
 fn matmul(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-    let ta = coerce_tracked(a)?;
-    let tb = coerce_tracked(b)?;
-    Ok(PyTensor {
-        inner: ta.matmul(&tb).map_err(to_py_err)?,
-    })
+    PyTensor {
+        inner: coerce_tracked(a)?,
+    }
+    .matmul(a.py(), b)
 }
 
 #[pyfunction]
@@ -1353,6 +1433,9 @@ fn _tensorflow_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGradientTape>()?;
     m.add_class::<PyDualTensor>()?;
     m.add_class::<PySequential>()?;
+    m.add_class::<PySymbolic>()?;
+    m.add_class::<PyFunctional>()?;
+    m.add_function(wrap_pyfunction!(functional::concat, m)?)?;
     m.add_function(wrap_pyfunction!(constant, m)?)?;
     m.add_function(wrap_pyfunction!(cast, m)?)?;
     m.add_function(wrap_pyfunction!(zeros, m)?)?;

@@ -7,6 +7,46 @@ pub trait Loss: Send + Sync {
     fn compute(&self, y_true: &Tensor, y_pred: &TrackedTensor) -> Result<TrackedTensor>;
 }
 
+/// Allow one label per sample in either vector or column form. Any other
+/// shape mismatch would let broadcasting mix samples or output channels.
+fn aligned_targets(labels: &Tensor, predictions: &TrackedTensor) -> Result<TrackedTensor> {
+    let aligned = match (labels.dims(), predictions.dims()) {
+        (a, b) if a == b => labels.clone(),
+        ([n], [m, 1]) if n == m => labels.expand_dims(-1)?,
+        ([n, 1], [m]) if n == m => labels.reshape(&[*n as isize])?,
+        _ => {
+            return Err(TfError::ShapeMismatch {
+                expected: predictions.dims().to_vec(),
+                actual: labels.dims().to_vec(),
+            })
+        }
+    };
+    Ok(TrackedTensor::constant(aligned.cast(predictions.dtype())))
+}
+
+pub(crate) fn class_indices(labels: &Tensor, batch: usize, classes: usize) -> Result<Vec<usize>> {
+    if labels.dims() != [batch] && labels.dims() != [batch, 1] {
+        return Err(TfError::ShapeMismatch {
+            expected: vec![batch],
+            actual: labels.dims().to_vec(),
+        });
+    }
+    labels
+        .to_vec_f64()?
+        .into_iter()
+        .enumerate()
+        .map(|(row, label)| {
+            if !label.is_finite() || label.fract() != 0.0 || label < 0.0 || label >= classes as f64
+            {
+                return Err(TfError::InvalidArgument(format!(
+                    "invalid class label {label} at row {row}, expected an integer in 0..{classes}"
+                )));
+            }
+            Ok(label as usize)
+        })
+        .collect()
+}
+
 /// Mean Squared Error: `mean((y_pred - y_true)^2)`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MeanSquaredError;
@@ -17,21 +57,15 @@ impl Loss for MeanSquaredError {
     }
 
     fn compute(&self, y_true: &Tensor, y_pred: &TrackedTensor) -> Result<TrackedTensor> {
-        let target = TrackedTensor::constant(y_true.clone());
+        let target = aligned_targets(y_true, y_pred)?;
         y_pred.sub(&target)?.square()?.mean()
     }
 }
 
 /// Binary Cross-Entropy loss (`tf.keras.losses.BinaryCrossentropy`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct BinaryCrossentropy {
     pub from_logits: bool,
-}
-
-impl Default for BinaryCrossentropy {
-    fn default() -> Self {
-        Self { from_logits: false }
-    }
 }
 
 impl BinaryCrossentropy {
@@ -46,15 +80,17 @@ impl Loss for BinaryCrossentropy {
     }
 
     fn compute(&self, y_true: &Tensor, y_pred: &TrackedTensor) -> Result<TrackedTensor> {
-        let probs = if self.from_logits {
-            y_pred.sigmoid()?
-        } else {
-            y_pred.clone()
-        };
-        let eps = 1e-7f32;
-        let p = probs.clamp(eps, 1.0 - eps)?;
-        let y = TrackedTensor::constant(y_true.clone());
+        let y = aligned_targets(y_true, y_pred)?;
         let one = TrackedTensor::constant(Tensor::scalar(1.0));
+        if self.from_logits {
+            // Both branches stay finite for finite logits. Computing softplus(-x)
+            // directly also avoids cancellation in the loss for confident positives.
+            let positive = y.mul(&y_pred.neg()?.softplus()?)?;
+            let negative = one.sub(&y)?.mul(&y_pred.softplus()?)?;
+            return positive.add(&negative)?.mean();
+        }
+        let eps = 1e-7f32;
+        let p = y_pred.clamp(eps, 1.0 - eps)?;
         let term1 = y.mul(&p.log()?)?;
         let term2 = one.sub(&y)?.mul(&one.sub(&p)?.log()?)?;
         term1.add(&term2)?.neg()?.mean()
@@ -85,7 +121,13 @@ impl Loss for CategoricalCrossentropy {
     }
 
     fn compute(&self, y_true: &Tensor, y_pred: &TrackedTensor) -> Result<TrackedTensor> {
-        let y = TrackedTensor::constant(y_true.clone());
+        if y_true.shape() != y_pred.shape() {
+            return Err(TfError::ShapeMismatch {
+                expected: y_pred.dims().to_vec(),
+                actual: y_true.dims().to_vec(),
+            });
+        }
+        let y = TrackedTensor::constant(y_true.cast(y_pred.dtype()));
         let log_probs = if self.from_logits {
             y_pred.log_softmax(-1)?
         } else {
@@ -130,22 +172,9 @@ impl Loss for SparseCategoricalCrossentropy {
         }
         let batch = dims[0];
         let num_classes = dims[1];
-        let labels = y_true.to_vec()?;
-        if labels.len() != batch {
-            return Err(TfError::ShapeMismatch {
-                expected: vec![batch],
-                actual: vec![labels.len()],
-            });
-        }
+        let labels = class_indices(y_true, batch, num_classes)?;
         let mut one_hot = vec![0.0f32; batch * num_classes];
-        for (i, &lbl) in labels.iter().enumerate() {
-            let cls = lbl as usize;
-            if cls >= num_classes {
-                return Err(TfError::IndexOutOfBounds {
-                    index: cls,
-                    dim: num_classes,
-                });
-            }
+        for (i, cls) in labels.into_iter().enumerate() {
             one_hot[i * num_classes + cls] = 1.0;
         }
         let y_oh = Tensor::from_vec(one_hot, [batch, num_classes])?;

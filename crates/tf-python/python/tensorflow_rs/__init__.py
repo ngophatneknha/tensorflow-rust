@@ -1,9 +1,12 @@
-"""TensorFlow reimplemented in pure Rust (`tensorflow_rs`)."""
+"""CPU tensors and automatic differentiation in Rust (`tensorflow_rs`)."""
+
+from __future__ import annotations
+
+from typing import Generic, TypeVar
 
 from ._tensorflow_rs import (
     DualTensor,
     GradientTape,
-    Sequential as _RustSequential,
     Tensor,
     Variable,
     allocator_stats,
@@ -21,6 +24,10 @@ from ._tensorflow_rs import (
     softmax,
     zeros,
 )
+from ._tensorflow_rs import FunctionalModel as _RustFunctional
+from ._tensorflow_rs import Sequential as _RustSequential
+from ._tensorflow_rs import SymbolicNode as _SymbolicNode
+from ._tensorflow_rs import concat as _concat
 
 newaxis = None
 
@@ -65,9 +72,59 @@ class _AutodiffNamespace:
 # ---- Keras-compatible Layer & Model Wrappers ----
 
 
+def Input(shape):
+    """Declare sample dimensions without the batch axis."""
+    return _SymbolicNode(list(shape))
+
+
+def concat(values, axis):
+    values = list(values)
+    if any(isinstance(v, _SymbolicNode) for v in values):
+        return _SymbolicNode.concat(values, axis)
+    return _concat(values, axis)
+
+
+class Add:
+    def __call__(self, inputs):
+        if len(inputs) < 2 or not all(isinstance(x, _SymbolicNode) for x in inputs):
+            raise ValueError("Add expects at least two symbolic inputs")
+        result = inputs[0]
+        for x in inputs[1:]:
+            result = result + x
+        return result
+
+
+class Concatenate:
+    def __init__(self, axis=-1):
+        self.axis = axis
+
+    def __call__(self, inputs):
+        return concat(inputs, self.axis)
+
+
 class _LayerSpec:
+    _shared = None
+
+    def __call__(self, x):
+        if not isinstance(x, _SymbolicNode):
+            raise TypeError("Expected a symbolic node from tf.keras.Input or another layer")
+        if self._shared is None:
+            # Reuse Sequential's layer factories, then share this instance across calls.
+            builder = _RustSequential()
+            self.attach(builder)
+            self._shared = builder.take_layer()
+        return x.apply(self._shared)
+
     def attach(self, seq: _RustSequential):
         raise NotImplementedError
+
+
+class Activation(_LayerSpec):
+    def __init__(self, activation):
+        self.activation = activation
+
+    def attach(self, seq):
+        seq.add_activation(self.activation)
 
 
 class Dense(_LayerSpec):
@@ -140,21 +197,20 @@ class LayerNormalization(_LayerSpec):
         seq.add_layer_norm(self.features, self.epsilon)
 
 
-class Sequential:
-    """Keras-compatible Sequential model backed by Rust (releases GIL during fit/predict)."""
+_Backend = TypeVar("_Backend", _RustSequential, _RustFunctional)
 
-    def __init__(self, layers=None):
-        self._inner = _RustSequential()
-        self._loss = "mse"
-        self._optimizer = "adam"
-        self._lr = 0.001
-        if layers:
-            for layer in layers:
-                self.add(layer)
 
-    def add(self, layer: _LayerSpec):
-        layer.attach(self._inner)
-        return self
+class _ModelBase(Generic[_Backend]):
+    _inner: _Backend
+
+    def _inputs(self, x):
+        return x
+
+    def _targets(self, y):
+        return y
+
+    def _outputs(self, outputs):
+        return outputs
 
     def compile(self, optimizer="adam", loss="mse", learning_rate=0.001):
         self._optimizer = optimizer
@@ -172,10 +228,10 @@ class Sequential:
         return self._inner.trainable_variables()
 
     def __call__(self, x, training=False):
-        return self._inner(x, training=training)
+        return self._outputs(self._inner(self._inputs(x), training=training))
 
     def predict(self, x):
-        return self._inner.predict(x)
+        return self._outputs(self._inner.predict(self._inputs(x)))
 
     def fit(
         self,
@@ -188,10 +244,16 @@ class Sequential:
         loss=None,
         optimizer=None,
         learning_rate=None,
+        prefetch=0,
+        log_dir=None,
     ):
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        if prefetch < 0:
+            raise ValueError("prefetch must be nonnegative")
         return self._inner.fit(
-            x,
-            y,
+            self._inputs(x),
+            self._targets(y),
             loss=loss or self._loss,
             optimizer=optimizer or self._optimizer,
             learning_rate=learning_rate if learning_rate is not None else self._lr,
@@ -199,10 +261,9 @@ class Sequential:
             batch_size=batch_size,
             shuffle=shuffle,
             verbose=verbose,
+            prefetch=prefetch,
+            log_dir=None if log_dir is None else str(log_dir),
         )
-
-    def evaluate_accuracy(self, x, y) -> float:
-        return self._inner.evaluate_accuracy(x, y)
 
     def save_weights(self, path: str):
         self._inner.save_weights(path)
@@ -211,7 +272,49 @@ class Sequential:
         self._inner.load_weights(path)
 
 
+class Sequential(_ModelBase[_RustSequential]):
+    """Keras-style Sequential model backed by Rust (releases GIL during fit/predict)."""
+
+    def __init__(self, layers=None):
+        self._inner = _RustSequential()
+        self._loss = "mse"
+        self._optimizer = "adam"
+        self._lr = 0.001
+        if layers:
+            for layer in layers:
+                self.add(layer)
+
+    def add(self, layer: _LayerSpec):
+        layer.attach(self._inner)
+        return self
+
+    def evaluate_accuracy(self, x, y) -> float:
+        return self._inner.evaluate_accuracy(x, y)
+
+
+class Model(_ModelBase[_RustFunctional]):
+    """Functional graph. Pass a list or tuple to declare multiple inputs or outputs."""
+
+    def __init__(self, inputs, outputs):
+        self._single_input = isinstance(inputs, _SymbolicNode)
+        self._single_output = isinstance(outputs, _SymbolicNode)
+        self._inner = _RustFunctional(self._inputs(inputs), self._targets(outputs))
+        self.compile()
+
+    def _inputs(self, x):
+        return [x] if self._single_input else x
+
+    def _targets(self, y):
+        return [y] if self._single_output else y
+
+    def _outputs(self, outputs):
+        return outputs[0] if self._single_output else outputs
+
+
 class _LayersNamespace:
+    Activation = Activation
+    Add = Add
+    Concatenate = Concatenate
     Dense = Dense
     Conv2D = Conv2D
     MaxPool2D = MaxPool2D
@@ -221,6 +324,8 @@ class _LayersNamespace:
 
 
 class _KerasNamespace:
+    Input = staticmethod(Input)
+    Model = Model
     Sequential = Sequential
     layers = _LayersNamespace
 
@@ -231,25 +336,26 @@ autodiff = _AutodiffNamespace()
 keras = _KerasNamespace()
 
 __all__ = [
+    "DualTensor",
+    "GradientTape",
     "Tensor",
     "Variable",
-    "GradientTape",
-    "DualTensor",
-    "constant",
-    "cast",
-    "zeros",
-    "ones",
-    "matmul",
-    "einsum",
-    "boolean_mask",
     "allocator_stats",
-    "reduce_sum",
+    "autodiff",
+    "boolean_mask",
+    "cast",
+    "concat",
+    "constant",
+    "einsum",
+    "keras",
+    "matmul",
+    "newaxis",
+    "nn",
+    "ones",
+    "random",
     "reduce_mean",
+    "reduce_sum",
     "reshape",
     "transpose",
-    "newaxis",
-    "random",
-    "nn",
-    "autodiff",
-    "keras",
+    "zeros",
 ]

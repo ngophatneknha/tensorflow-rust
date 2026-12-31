@@ -1,7 +1,7 @@
 use crate::variable::TrackedTensor;
 use std::fmt;
 use std::sync::Arc;
-use tf_core::{Padding, Result, Shape, Tensor};
+use tf_core::{Padding, Result, Shape, SliceArg, Tensor};
 
 /// Unique identifier for a tensor or variable node tracked by a `GradientTape`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +72,9 @@ pub enum BackwardOp {
         x_id: TensorId,
         out: TrackedTensor,
     },
+    Softplus {
+        x: TrackedTensor,
+    },
     Relu {
         x: TrackedTensor,
     },
@@ -90,6 +93,19 @@ pub enum BackwardOp {
     MatMul {
         lhs: TrackedTensor,
         rhs: TrackedTensor,
+    },
+    Concat {
+        axis: usize,
+        parts: Vec<(TensorId, usize)>,
+    },
+    Slice {
+        x_id: TensorId,
+        input_shape: Shape,
+        specs: Vec<SliceArg>,
+    },
+    SliceScatter {
+        x_id: TensorId,
+        specs: Vec<SliceArg>,
     },
     Reshape {
         x_id: TensorId,
@@ -207,11 +223,15 @@ impl BackwardOp {
             | BackwardOp::Square { x }
             | BackwardOp::Sin { x }
             | BackwardOp::Cos { x }
+            | BackwardOp::Softplus { x }
             | BackwardOp::Relu { x }
             | BackwardOp::LeakyRelu { x, .. }
             | BackwardOp::Gelu { x }
             | BackwardOp::Clamp { x, .. } => vec![x.id()],
-            BackwardOp::Neg { x_id }
+            BackwardOp::Concat { parts, .. } => parts.iter().map(|&(id, _)| id).collect(),
+            BackwardOp::Slice { x_id, .. }
+            | BackwardOp::SliceScatter { x_id, .. }
+            | BackwardOp::Neg { x_id }
             | BackwardOp::Exp { x_id, .. }
             | BackwardOp::Sqrt { x_id, .. }
             | BackwardOp::Tanh { x_id, .. }
@@ -239,6 +259,33 @@ impl BackwardOp {
         grad_out: &TrackedTensor,
     ) -> Result<Vec<(TensorId, TrackedTensor)>> {
         match self {
+            BackwardOp::Concat { axis, parts } => {
+                let mut start = 0;
+                let mut specs = vec![SliceArg::Full; axis + 1];
+                let mut grads = Vec::with_capacity(parts.len());
+                for &(id, width) in parts {
+                    let end = start + width as isize;
+                    specs[*axis] = SliceArg::range(Some(start), Some(end), 1);
+                    grads.push((id, grad_out.slice(&specs)?));
+                    start = end;
+                }
+                Ok(grads)
+            }
+            BackwardOp::Slice {
+                x_id,
+                input_shape,
+                specs,
+            } => {
+                let grad = TrackedTensor::from_op(
+                    grad_out.tensor().slice_scatter(input_shape, specs)?,
+                    BackwardOp::SliceScatter {
+                        x_id: grad_out.id(),
+                        specs: specs.clone(),
+                    },
+                );
+                Ok(vec![(*x_id, grad)])
+            }
+            BackwardOp::SliceScatter { x_id, specs } => Ok(vec![(*x_id, grad_out.slice(specs)?)]),
             BackwardOp::Add {
                 lhs_id,
                 rhs_id,
@@ -292,9 +339,7 @@ impl BackwardOp {
                 Ok(vec![(*x_id, grad_out.div(&two_out)?)])
             }
 
-            BackwardOp::Square { x } => {
-                Ok(vec![(x.id(), grad_out.mul(x)?.mul_scalar(2.0)?)])
-            }
+            BackwardOp::Square { x } => Ok(vec![(x.id(), grad_out.mul(x)?.mul_scalar(2.0)?)]),
 
             BackwardOp::Sin { x } => Ok(vec![(x.id(), grad_out.mul(&x.cos()?)?)]),
 
@@ -313,6 +358,7 @@ impl BackwardOp {
                 Ok(vec![(*x_id, grad_out.mul(&local)?)])
             }
 
+            BackwardOp::Softplus { x } => Ok(vec![(x.id(), grad_out.mul(&x.sigmoid()?)?)]),
             BackwardOp::Relu { x } => {
                 let mask = x.tensor().gt(&Tensor::scalar(0.0))?;
                 Ok(vec![(x.id(), grad_out.apply_mask(mask)?)])
@@ -440,11 +486,8 @@ impl BackwardOp {
                 input_shape,
                 argmax_indices,
             } => {
-                let d_input = Tensor::max_pool2d_backward(
-                    grad_out.tensor(),
-                    argmax_indices,
-                    input_shape,
-                )?;
+                let d_input =
+                    Tensor::max_pool2d_backward(grad_out.tensor(), argmax_indices, input_shape)?;
                 Ok(vec![(*input_id, TrackedTensor::constant(d_input))])
             }
 

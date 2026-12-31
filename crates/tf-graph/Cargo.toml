@@ -3,6 +3,7 @@ name = "tf-graph"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Static Computational Graph IR, optimization passes, and executor (tf.Graph foundation) for tensorflow-rust"
 
 [dependencies]

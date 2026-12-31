@@ -56,7 +56,7 @@ Giả sử bạn muốn thêm hàm kích hoạt **`SiLU` / `Swish`** ($\text{sil
 Đừng bao giờ tin hoàn toàn vào đạo hàm tính nhẩm! Hãy luôn kiểm chứng bằng công thức sai phân trung tâm:
 $$\frac{\partial L}{\partial x_i} \approx \frac{L(x + \epsilon e_i) - L(x - \epsilon e_i)}{2\epsilon}$$
 
-Trong `crates/tf-rs/tests/integration_tests.rs` đã có sẵn helper `numerical_grad`:
+Dùng helper `numerical_grad` trong [tests/common/mod.rs](../crates/tf-rs/tests/common/mod.rs) để đối chiếu đạo hàm.
 ```rust
 #[test]
 fn test_silu_gradient_check() {

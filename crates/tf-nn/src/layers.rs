@@ -49,7 +49,8 @@ impl Dense {
         name: impl Into<String>,
     ) -> Self {
         let name = name.into();
-        let w_init = kernel_initializer.init([in_features, out_features], in_features, out_features);
+        let w_init =
+            kernel_initializer.init([in_features, out_features], in_features, out_features);
         let kernel = Variable::named(w_init, format!("{name}/kernel"), true);
         let bias = if use_bias {
             Some(Variable::named(
@@ -288,9 +289,7 @@ impl Layer for Dropout {
         let keep_prob = 1.0 - self.rate;
         let scale = 1.0 / keep_prob;
         let rand = Tensor::rand_uniform(input.shape().clone(), 0.0, 1.0);
-        let mask = rand
-            .ge(&Tensor::scalar(self.rate))?
-            .mul_scalar(scale)?;
+        let mask = rand.ge(&Tensor::scalar(self.rate))?.mul_scalar(scale)?;
         input.apply_mask(mask)
     }
 

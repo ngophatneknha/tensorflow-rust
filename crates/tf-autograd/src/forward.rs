@@ -149,6 +149,13 @@ impl DualTensor {
         Ok(DualTensor { primal, tangent })
     }
 
+    pub fn softplus(&self) -> Result<DualTensor> {
+        Ok(DualTensor {
+            primal: self.primal.softplus()?,
+            tangent: self.tangent.mul(&self.primal.sigmoid()?)?,
+        })
+    }
+
     pub fn relu(&self) -> Result<DualTensor> {
         let primal = self.primal.relu()?;
         let mask = self.primal.gt(&Tensor::scalar(0.0))?;

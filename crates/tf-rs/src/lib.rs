@@ -1,10 +1,26 @@
 //! # `tf-rs` (`tensorflow-rust`)
 //!
-//! A pure-Rust reimplementation of TensorFlow's core architecture:
+//! A CPU tensor library with a TensorFlow-inspired API.
 //! - [`tf_core`]: Multi-DType `Tensor`, `BFCAllocator`, Copy-on-Write storage, fancy slicing, `einsum`, broadcasting, extensible `Backend` trait + multi-threaded CPU kernels
 //! - [`tf_autograd`]: Higher-order `GradientTape`, `Variable`, `custom_gradient`, `jacobian`, and forward-mode `DualTensor` / `forward_jvp`
-//! - [`tf_nn`] (re-exported as [`keras`]): `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `Sequential`, losses, and `SGD`/`Adam`/`RMSprop` optimizers
+//! - [`tf_nn`] (re-exported as [`keras`]): `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `Sequential`, `FunctionalModel`, losses, and `SGD`/`Adam`/`RMSprop` optimizers
 //! - [`tf_graph`] (re-exported as [`graph`]): Static Computational Graph IR with constant folding and dead-code elimination
+
+//!
+//! # Differentiate a scalar
+//!
+//! ```
+//! use tf_rs::{GradientTape, Tensor, Variable};
+//! # fn main() -> tf_rs::Result<()> {
+//! let x = Variable::new(Tensor::scalar(3.0));
+//! let tape = GradientTape::new();
+//! let v = x.read();
+//! let y = v.square()?.add(&v.mul_scalar(2.0)?)?.add_scalar(1.0)?;
+//! let dx = tape.gradient_one(&y, x.id())?.expect("x is connected");
+//! assert_eq!(dx.to_scalar()?, 8.0);
+//! # Ok(())
+//! # }
+//! ```
 
 pub use tf_autograd::{
     forward_jvp, CustomVjpFn, DualTensor, GradientTape, TensorId, TrackedTensor, Variable,

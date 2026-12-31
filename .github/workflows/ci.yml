@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / CPython ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
+          - os: ubuntu-24.04
+            python: "3.10"
+          - os: ubuntu-24.04
+            python: "3.11"
+            quality: true
+          - os: ubuntu-24.04
+            python: "3.13"
+          - os: windows-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.12"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Select stable Rust
+        run: |
+          rustup default stable
+          rustc -Vv
+          python --version
+      - name: Check Rust formatting, lints and API documentation
+        if: matrix.quality
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo doc --locked --workspace --exclude tf-python --no-deps
+      - name: Run Rust tests and examples
+        run: |
+          cargo test --locked --workspace --exclude tf-python
+          cargo run --locked -p tf-rs --example residual_cnn
+      - name: Test the installed release wheel in isolation
+        run: |
+          python -m venv .venv
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            source .venv/Scripts/activate
+          else
+            source .venv/bin/activate
+          fi
+          python -m pip install "maturin>=1.9,<2"
+          maturin build --release --locked --manifest-path crates/tf-python/Cargo.toml -i python --out target/wheel
+          python scripts/check_wheel.py target/wheel
+          python -I crates/tf-python/examples/residual_cnn.py
+      - name: Rebuild from the Python source distribution
+        if: matrix.quality
+        run: |
+          source .venv/bin/activate
+          maturin sdist --manifest-path crates/tf-python/Cargo.toml --out target/sdist
+          python -m pip wheel --no-deps --no-build-isolation target/sdist/*.tar.gz -w target/rebuilt
+          python scripts/check_wheel.py target/rebuilt
+      - name: Check Python, types and TensorBoard events
+        if: matrix.quality
+        run: |
+          source .venv/bin/activate
+          python -m pip install ruff pyright tensorboard
+          ruff check crates/tf-python scripts/check_wheel.py
+          ruff format --check crates/tf-python scripts/check_wheel.py
+          pyright -p crates/tf-python
+          python -I crates/tf-python/tests/test_tensorflow_rs.py
+      - name: Compare gradients and optimizer updates with TensorFlow
+        if: matrix.quality
+        run: |
+          source .venv/bin/activate
+          python -m pip install tensorflow-cpu==2.20.0
+          python -I crates/tf-python/tests/compare_tensorflow.py
+      - name: Retain the tested wheel for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.os }}-cp${{ matrix.python }}
+          path: target/wheel/*.whl
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain the tested Python sources
+        if: matrix.quality
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-sources
+          path: target/sdist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14

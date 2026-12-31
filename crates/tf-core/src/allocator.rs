@@ -32,18 +32,18 @@ impl BfcState {
 
     #[inline]
     fn bin_index(cap: usize) -> Option<usize> {
-        if cap < (1 << MIN_BIN_SHIFT) || cap > (1 << MAX_BIN_SHIFT) {
+        if !((1 << MIN_BIN_SHIFT)..=(1 << MAX_BIN_SHIFT)).contains(&cap) {
             return None;
         }
         let p2 = cap.next_power_of_two();
         let shift = p2.trailing_zeros();
-        if shift < MIN_BIN_SHIFT || shift > MAX_BIN_SHIFT {
+        if !(MIN_BIN_SHIFT..=MAX_BIN_SHIFT).contains(&shift) {
             return None;
         }
         Some((shift - MIN_BIN_SHIFT) as usize)
     }
 
-    fn alloc_f32(&mut self, len: usize, zeroed: bool) -> Vec<f32> {
+    fn alloc_f32(&mut self, len: usize) -> Vec<f32> {
         let bytes = len * std::mem::size_of::<f32>();
         self.stats.num_allocs += 1;
         self.stats.bytes_in_use = self.stats.bytes_in_use.saturating_add(bytes);
@@ -61,11 +61,7 @@ impl BfcState {
                     self.stats.cached_bytes = self.stats.cached_bytes.saturating_sub(cap_bytes);
                     self.stats.pool_hits += 1;
                     vec.clear();
-                    if zeroed {
-                        vec.resize(len, 0.0);
-                    } else {
-                        vec.resize(len, 0.0);
-                    }
+                    vec.resize(len, 0.0);
                     return vec;
                 }
             }
@@ -127,7 +123,7 @@ impl BFCAllocator {
     }
 
     pub fn allocate_f32(&self, len: usize) -> PooledF32 {
-        let buf = self.state.lock().unwrap().alloc_f32(len, true);
+        let buf = self.state.lock().unwrap().alloc_f32(len);
         PooledF32 { buf, pooled: true }
     }
 

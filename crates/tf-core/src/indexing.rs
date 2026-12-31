@@ -28,7 +28,12 @@ impl SliceArg {
 }
 
 /// Resolve `start:stop:step` for a dimension of length `dim` using Python/NumPy semantics.
-fn resolve_range(start: Option<isize>, stop: Option<isize>, step: isize, dim: usize) -> Result<Vec<usize>> {
+fn resolve_range(
+    start: Option<isize>,
+    stop: Option<isize>,
+    step: isize,
+    dim: usize,
+) -> Result<Vec<usize>> {
     if step == 0 {
         return Err(TfError::InvalidArgument("slice step cannot be zero".into()));
     }
@@ -83,10 +88,61 @@ impl Tensor {
     ///
     /// Preserves exact `DType` across all 8 types (`F16`, `BF16`, `F32`, `F64`, `I32`, `I64`, `U8`, `Bool`).
     pub fn slice(&self, specs: &[SliceArg]) -> Result<Tensor> {
-        let rank = self.rank();
+        let (out_shape, phys_indices) =
+            Self::slice_indices(self.shape(), self.strides(), self.offset(), specs)?;
+        let new_storage = self.storage().gather_indices(&phys_indices);
+        Ok(Tensor::from_parts(
+            new_storage,
+            out_shape,
+            self.dtype(),
+            self.device(),
+        ))
+    }
+
+    /// Adjoint of slicing. Resolve indices in logical row-major order, even
+    /// when the original input was a permuted or broadcast view.
+    pub fn slice_scatter(&self, shape: &Shape, specs: &[SliceArg]) -> Result<Self> {
+        let (expected, indices) =
+            Self::slice_indices(shape, &shape.contiguous_strides(), 0, specs)?;
+        if self.shape() != &expected {
+            return Err(TfError::ShapeMismatch {
+                expected: expected.dims().to_vec(),
+                actual: self.dims().to_vec(),
+            });
+        }
+        // A basic slice visits each logical element at most once.
+        if self.dtype() == crate::DType::F64 {
+            let mut data = vec![0.0; shape.numel()];
+            for (i, value) in indices.into_iter().zip(self.to_vec_f64()?) {
+                data[i] = value;
+            }
+            return Self::from_vec_f64(data, shape.clone());
+        }
+        if !self.dtype().is_floating() {
+            return Err(TfError::InvalidArgument(
+                "slice_scatter requires floating point data".into(),
+            ));
+        }
+        let mut data = vec![0.0; shape.numel()];
+        for (i, value) in indices.into_iter().zip(self.to_vec()?) {
+            data[i] = value;
+        }
+        Ok(Self::from_vec(data, shape.clone())?.cast(self.dtype()))
+    }
+
+    fn slice_indices(
+        shape: &Shape,
+        strides: &[usize],
+        offset: usize,
+        specs: &[SliceArg],
+    ) -> Result<(Shape, Vec<usize>)> {
+        let rank = shape.rank();
 
         // Validate at most one Ellipsis and count axes consumed
-        let ellipsis_count = specs.iter().filter(|s| matches!(s, SliceArg::Ellipsis)).count();
+        let ellipsis_count = specs
+            .iter()
+            .filter(|s| matches!(s, SliceArg::Ellipsis))
+            .count();
         if ellipsis_count > 1 {
             return Err(TfError::InvalidArgument(
                 "an index can only have a single ellipsis ('...')".into(),
@@ -127,7 +183,7 @@ impl Tensor {
         let mut out_dims: Vec<usize> = Vec::new();
         // Each entry: (optional_input_axis, list_of_coords_along_that_input_axis)
         // Dropped Index axes contribute a fixed offset directly.
-        let mut base_offset = self.offset();
+        let mut base_offset = offset;
         let mut axis_maps: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
 
         for sp in expanded {
@@ -137,13 +193,13 @@ impl Tensor {
                     axis_maps.push((None, vec![0]));
                 }
                 SliceArg::Full => {
-                    let dim = self.dims()[in_axis];
+                    let dim = shape.dims()[in_axis];
                     out_dims.push(dim);
                     axis_maps.push((Some(in_axis), (0..dim).collect()));
                     in_axis += 1;
                 }
                 SliceArg::Index(idx) => {
-                    let dim = self.dims()[in_axis];
+                    let dim = shape.dims()[in_axis];
                     let norm = if idx < 0 { idx + dim as isize } else { idx };
                     if norm < 0 || norm >= dim as isize {
                         return Err(TfError::IndexOutOfBounds {
@@ -151,11 +207,11 @@ impl Tensor {
                             dim,
                         });
                     }
-                    base_offset += (norm as usize) * self.strides()[in_axis];
+                    base_offset += (norm as usize) * strides[in_axis];
                     in_axis += 1;
                 }
                 SliceArg::Range { start, stop, step } => {
-                    let dim = self.dims()[in_axis];
+                    let dim = shape.dims()[in_axis];
                     let coords = resolve_range(start, stop, step, dim)?;
                     out_dims.push(coords.len());
                     axis_maps.push((Some(in_axis), coords));
@@ -179,7 +235,7 @@ impl Tensor {
                     let mut phys = base_offset;
                     for d in 0..out_rank {
                         if let Some(src_ax) = axis_maps[d].0 {
-                            phys += axis_maps[d].1[coords[d]] * self.strides()[src_ax];
+                            phys += axis_maps[d].1[coords[d]] * strides[src_ax];
                         }
                     }
                     phys_indices.push(phys);
@@ -194,13 +250,7 @@ impl Tensor {
             }
         }
 
-        let new_storage = self.storage().gather_indices(&phys_indices);
-        Ok(Tensor::from_parts(
-            new_storage,
-            out_shape,
-            self.dtype(),
-            self.device(),
-        ))
+        Ok((out_shape, phys_indices))
     }
 
     /// Select elements/slices where `mask` is non-zero / true (`tf.boolean_mask`).

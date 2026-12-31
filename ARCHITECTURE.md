@@ -1,7 +1,22 @@
-# Master Brainstorm & Blueprint: Rebuilding TensorFlow in Rust (`tensorflow-rust`)
+# Kiến trúc tensorflow-rust và các hướng phát triển
 
-> [!IMPORTANT]
-> TensorFlow thật ngoài đời có hơn **3–4 triệu dòng code** (C++, Python, MLIR, XLA, Protobuf, Bazel) với **1,400+ ops** và hơn **12 phân hệ lớn**. Để xây dựng lại bằng Rust một cách bài bản (không bị "vỡ kiến trúc" giữa đường), ta cần phân rã toàn bộ bản đồ TensorFlow, hiểu rõ những điểm **cốt lõi tạo nên bản sắc TensorFlow**, và chọn lộ trình tối ưu theo đúng mục tiêu của dự án.
+Tài liệu này ghi lại những phương án thiết kế từ giai đoạn đầu. Các bảng so sánh bên dưới giữ mốc Phase 1 để giải thích nguồn gốc các đề xuất. Xem [phạm vi hiện tại](README.md#what-works-today) và [hướng dẫn đọc mã nguồn](docs/01-codebase-guide.md) để kiểm tra tính năng đã triển khai.
+
+## Luồng thực thi hiện tại
+
+```mermaid
+flowchart TD
+    R["Ứng dụng Rust · tf-rs"] --> N["tf-nn · mô hình và huấn luyện"]
+    P["Ứng dụng Python · tensorflow_rs"] --> B["tf-python · PyO3"]
+    B --> N
+    B --> A["tf-autograd · GradientTape"]
+    N --> A
+    R --> G["tf-graph · đồ thị tĩnh"]
+    G --> T["tf-core · Tensor và CPU"]
+    A --> T
+```
+
+Một lần gọi `fit` đi từ mô hình qua các lớp, ghi phép toán lên tape rồi truyền gradient về biến. Optimizer cập nhật mỗi biến dùng chung một lần. Đồ thị tĩnh trong `tf-graph` có bộ thực thi riêng. Xem [ví dụ CNN](docs/05-functional-training.md) để lần theo một lần huấn luyện.
 
 ---
 
@@ -65,7 +80,7 @@ flowchart TB
 | **6** | **Hardware Backends** | CPU (Eigen/oneDNN/SIMD), CUDA (cuBLAS/cuDNN), ROCm, Metal, TPU, PluggableDevice | `CpuBackend` thuần Rust + Rayon | **CPU SIMD** (AVX2/NEON micro-kernel GEMM + `im2col`/Winograd Conv2D), **`tf-backend-wgpu`** (đa nền tảng Mac/AMD/NVIDIA/Web), **`tf-backend-cuda`** (`cudarc` + cuBLAS), target **WASM** chạy trình duyệt |
 | **7** | **`tf.data` ETL Pipeline** | Lazy iterator DAG: `from_tensor_slices`, `TFRecord`, `Parquet`, `map(parallel)`, `shuffle(buffer)`, `padded_batch`, `interleave`, **`prefetch(AUTOTUNE)`** | `Dataset` in-memory đơn giản | Streaming iterator trait (`DataPipeline`), multi-threaded worker pool `map` + bounded channel `prefetch` chồng lấp CPU ETL với GPU training, đọc `TFRecord`/CSV/ImageFolder |
 | **8** | **Keras High-Level API** | 3 chế độ: `Sequential`, **Functional API (DAG)**, **Model Subclassing**; RNN/LSTM/GRU, **Transformer / MultiHeadAttention / Embedding / RoPE**, `BatchNorm`, Callbacks, LR Schedules, Metrics, Mixed Precision (`LossScaleOptimizer`), Gradient Clipping | `Sequential`, 7 layers cơ bản, 4 losses, 3 optimizers | **Functional Graph Model** (ResNet, U-Net, Transformer), `BatchNorm` (running stats EMA), `Embedding` + `MultiHeadAttention` + `LSTM`/`GRU`, `Callbacks` (`EarlyStopping`, `ModelCheckpoint`, `ReduceLROnPlateau`), `Metrics`, `LR Schedules`, Mixed Precision (`f16`/`bf16`) |
-| **9** | **Serialization & Edge Deployment** | **SavedModel** (Protobuf), **ONNX** import/export, **Safetensors** (zero-copy mmap), **TFLite** (INT8/INT4 quantization + runtime siêu nhẹ cho mobile/embedded) | Lưu/đọc weights JSON | `safetensors` (mmap nhanh gấp 100x JSON), **ONNX importer** (load thẳng ResNet/BERT/Whisper/Llama từ PyTorch/TF!), **SavedModel** Protobuf reader/writer, Quantization (PTQ/QAT INT8/INT4) |
+| **9** | **Serialization & Edge Deployment** | **SavedModel** (Protobuf), **ONNX** import/export, **Safetensors** (zero-copy mmap), **TFLite** (INT8/INT4 quantization + runtime siêu nhẹ cho mobile/embedded) | Lưu/đọc weights JSON | `safetensors` (đề xuất dùng mmap), **ONNX importer** (load thẳng ResNet/BERT/Whisper/Llama từ PyTorch/TF!), **SavedModel** Protobuf reader/writer, Quantization (PTQ/QAT INT8/INT4) |
 | **10** | **Distributed Training (`tf.distribute`)** | `MirroredStrategy` (multi-GPU AllReduce), `MultiWorkerMirroredStrategy` (multi-node Ring-AllReduce), `ParameterServer`, `DTensor` (SPMD tensor parallelism) | Chưa có | Abstraction `CollectiveOps` (`all_reduce`, `all_gather`, `broadcast`), `DataParallel` multi-GPU/multi-thread, Ring-AllReduce qua TCP/gRPC |
 | **11** | **Observability & Debugging** | **TensorBoard** (`tf.summary` ghi file `.tfevents`), **Profiler** (Chrome Trace / Perfetto), `tf.debugging.check_numerics` (bắt NaN/Inf) | Chưa có | Ghi file `.tfevents` chuẩn để mở trực tiếp bằng `tensorboard` thật! Xuất `trace.json` cho Perfetto/Chrome Tracing; hook `check_numerics` |
 | **12** | **Python Interop (`tensorflow_rs`)** | Tương thích gần như drop-in `import tensorflow as tf`, release GIL khi tính toán, NumPy zero-copy, fancy indexing | `Tensor`, `Variable`, `GradientTape`, `Sequential` (chuyển qua Python list) | **Zero-copy NumPy** (`pyo3` + `rust-numpy`), `py.allow_threads` giải phóng GIL, slicing chuẩn Python (`x[1:5, :, None]`), hỗ trợ `tf.data`, `tf.linalg`, `tf.image`, `@tf.function` |
