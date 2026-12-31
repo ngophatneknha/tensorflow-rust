@@ -12,10 +12,11 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-extension-module = ["pyo3/extension-module"]
+bindings = ["dep:pyo3", "dep:tf-core", "dep:tf-autograd", "dep:tf-nn"]
+extension-module = ["bindings", "pyo3/extension-module"]
 
 [dependencies]
-pyo3 = "0.23"
-tf-core.workspace = true
-tf-autograd.workspace = true
-tf-nn.workspace = true
+pyo3 = { version = "0.23", optional = true }
+tf-core = { workspace = true, optional = true }
+tf-autograd = { workspace = true, optional = true }
+tf-nn = { workspace = true, optional = true }

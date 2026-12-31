@@ -3,6 +3,7 @@
 
 pub mod allocator;
 pub mod backend;
+pub mod checkpoint;
 pub mod device;
 pub mod dtype;
 pub mod einsum;

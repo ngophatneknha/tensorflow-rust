@@ -4,7 +4,7 @@ Tài liệu này đi sâu vào từng crate, cấu trúc dữ liệu, bất bi�
 
 ---
 
-## 1. Sơ đồ phụ thuộc giữa 6 Crates
+## 1. Sơ đồ phụ thuộc giữa các crate
 
 ```mermaid
 flowchart BT
@@ -12,9 +12,12 @@ flowchart BT
     AUTO["tf-autograd\n(GradientTape, Higher-Order VJP, Variable, DualTensor JVP)"]
     GRAPH["tf-graph\n(Static DAG IR, Constant Folding, DCE, Executor)"]
     NN["tf-nn\n(Layers, Initializers, Activations, Losses, Optimizers, Dataset, Sequential)"]
-    RS["tf-rs\n(Unified Rust Facade + Integration Tests + Examples)"]
+    ML["tf-ml · dữ liệu bảng, mô hình và đánh giá"]
+    RS["tf-rs · API Rust, ví dụ và tf-tabular"]
     PY["tf-python\n(PyO3 Extension _tensorflow_rs + Python Package tensorflow_rs)"]
 
+    RS --> ML
+    ML --> CORE
     AUTO --> CORE
     GRAPH --> CORE
     NN --> AUTO
@@ -31,8 +34,9 @@ flowchart BT
 **Nguyên tắc phân tầng bất di bất dịch:**
 1. **`tf-core` KHÔNG biết gì về `GradientTape` hay Neural Network.** Nó chỉ xử lý toán học Tensor thuần túy, bộ nhớ và hardware kernels.
 2. **`tf-autograd` KHÔNG chứa logic Layer/Optimizer.** Nó chỉ bọc `Tensor` thành `TrackedTensor` để ghi đồ thị đạo hàm động và định nghĩa `Variable`.
-3. **`tf-nn` xây toàn bộ Keras API chỉ bằng API công khai của `tf-core` và `tf-autograd`.** Vì vậy khi bạn thêm GPU backend ở `tf-core`, toàn bộ `tf-nn` tự động chạy được trên GPU mà không phải sửa 1 dòng code layer nào!
+3. **`tf-nn`** dùng API của `tf-core` và `tf-autograd` để huấn luyện trên CPU.
 4. **`tf-python` là lớp FFI mỏng (thin binding)** chuyển đổi kiểu dữ liệu Python <-> Rust và giải phóng GIL khi chạy các phép tính nặng.
+5. **`tf-ml`** dùng bộ sinh số ngẫu nhiên và tensor của `tf-core`. API `tf_rs::ml` và chương trình `tf-tabular` hoạt động độc lập với Python. Xem [hướng dẫn dữ liệu bảng](07-tabular.md).
 
 ---
 

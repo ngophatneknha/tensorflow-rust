@@ -7,6 +7,8 @@ Tài liệu này ghi lại những phương án thiết kế từ giai đoạn �
 ```mermaid
 flowchart TD
     R["Ứng dụng Rust · tf-rs"] --> N["tf-nn · mô hình và huấn luyện"]
+    R --> M["tf-ml · học máy trên dữ liệu bảng"]
+    M --> T
     P["Ứng dụng Python · tensorflow_rs"] --> B["tf-python · PyO3"]
     B --> N
     B --> A["tf-autograd · GradientTape"]

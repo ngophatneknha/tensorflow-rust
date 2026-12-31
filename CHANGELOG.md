@@ -2,6 +2,26 @@
 
 ## Unreleased · 0.1 preview
 
+### Native Rust
+
+- Compose fitted feature pipelines with imputation, one-hot encoding,
+  polynomials, scaling and PCA. Persist the transforms with the estimator.
+- Add stratified folds and reproducible grid and randomized search. The CLI
+  keeps its outer holdout separate from parameter selection.
+- Add AdaBoost, Extra Trees, histogram boosting, DBSCAN, agglomerative
+  clustering, diagonal Gaussian mixtures, ROC and PR areas, log loss and
+  silhouette scores. Include Rust examples for tuning and timing scaling.
+
+- Train and evaluate tabular models using `tf_rs::ml` or the offline
+  `tf-tabular` executable. Use the bundled Iris data or a numeric CSV.
+- Fit binary and multinomial logistic regression, linear and RBF SVM,
+  PCA, and gradient boosting for regression or classification.
+- Save fitted models with `ModelFile`. Use `tf-tabular --save` and `--load` to
+  keep preprocessing, CSV feature order and label names with the estimator.
+- Cargo's default workspace build and test suite work without Python.
+  For direct work on the optional PyO3 crate, enable the `bindings` feature.
+  The Python package build selects `extension-module` automatically.
+
 ### Training and differentiation
 
 - Build graphs with shared layers, branches and several inputs and outputs in Rust

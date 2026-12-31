@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CPU tensors and automatic differentiation in Rust — unified facade (tf_rs)"
+description = "Native Rust machine learning, CPU tensors and automatic differentiation"
 
 [dependencies]
 tf-core.workspace = true
 tf-autograd.workspace = true
 tf-nn.workspace = true
 tf-graph.workspace = true
+tf-ml.workspace = true
+serde.workspace = true

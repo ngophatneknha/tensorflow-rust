@@ -1,0 +1,15 @@
+[package]
+name = "tf-ml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Classical machine learning for tabular data in native Rust"
+
+[dependencies]
+tf-core.workspace = true
+rayon.workspace = true
+wide = "0.7"
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }

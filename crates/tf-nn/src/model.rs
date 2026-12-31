@@ -6,9 +6,9 @@ use crate::tensorboard::SummaryWriter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use tf_core::checkpoint::replace_checkpoint;
+
 use tf_autograd::{GradientTape, TrackedTensor, Variable};
 use tf_core::{Result, Tensor, TensorData, TfError};
 
@@ -23,37 +23,6 @@ pub struct History {
 pub struct Checkpoint {
     pub format_version: u32,
     pub variables: Vec<(String, TensorData)>,
-}
-
-// Build a complete file next to the destination so a write error cannot
-// truncate the previous checkpoint. Only remove files we created ourselves.
-fn replace_checkpoint(path: &Path, contents: &[u8]) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    loop {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = path.with_file_name(format!(".tf-{}-{id}.tmp", std::process::id()));
-        if temp == path {
-            continue;
-        }
-        let mut file = match options.open(&temp) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            other => other?,
-        };
-        let written = file.write_all(contents).and_then(|()| file.sync_all());
-        drop(file);
-        let result = written.and_then(|()| fs::rename(&temp, path));
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        return result;
-    }
 }
 
 // Variable::new uses a process-local numeric ID. Such variables are matched
