@@ -16,7 +16,11 @@ fn check(
     let n = parameters.len();
     parameters.extend(inputs);
     for (i, v) in parameters.iter().enumerate() {
-        let scale = if v.name().ends_with("gamma") { 1. } else { 0. };
+        let scale = if v.name().ends_with("gamma") || v.name().ends_with("_norm") {
+            1.
+        } else {
+            0.
+        };
         let values = (0..v.shape().numel())
             .map(|j| scale + 0.31 * ((7 * i + 13 * j + 1) as f32 * 0.73).sin())
             .collect();
@@ -152,4 +156,20 @@ fn batch_norm_gradients_for_channels_and_affine_parameters() -> Result<()> {
         vec![sample([2, 2, 2, 2])],
         |x| m.call(&x[0], true),
     )
+}
+
+#[test]
+fn tied_causal_decoder() -> Result<()> {
+    let model = DecoderOnlyTransformer::new(DecoderConfig {
+        vocab_size: 5,
+        width: 4,
+        heads: 2,
+        ff_width: 5,
+        depth: 1,
+        max_seq_len: 4,
+    })?;
+    let ids = Tensor::from_vec_i64(vec![0, 2, 0, 3], [1, 4])?;
+    check("decoder", model.trainable_variables(), vec![], |_| {
+        model.logits(&ids)
+    })
 }

@@ -4,6 +4,12 @@
 
 ### Native Rust
 
+- Add byte-level BPE, vocabulary-based WordPiece, differentiable embeddings
+  and a decoder-only Transformer with tied output weights, RoPE, RMSNorm and SwiGLU.
+- Train on right-padded token batches with accumulated, globally clipped gradients.
+  Resume AdamW from a versioned checkpoint and generate UTF-8 text with a KV
+  cache, temperature, top-k and nucleus sampling using `tf-text`.
+
 - Compose fitted feature pipelines with imputation, one-hot encoding,
   polynomials, scaling and PCA. Persist the transforms with the estimator.
 - Add stratified folds and reproducible grid and randomized search. The CLI

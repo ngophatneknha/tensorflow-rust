@@ -3,7 +3,7 @@
 **Train a random forest or a neural network in Rust, from the same dataset, on your CPU.**
 
 `tf-rs` is an independent, experimental Rust library for tabular machine learning,
-tensors and automatic differentiation. Training, prediction and evaluation run in
+language modeling, tensors and automatic differentiation. Training, prediction and evaluation run in
 Rust. The default build needs a stable Rust toolchain and a native linker.
 Python, TensorFlow and scikit-learn are optional tools for interoperability or comparison.
 
@@ -114,6 +114,24 @@ self-attention, encoder memory reuse and trainable encoder-decoder stacks.
 The executable is a numerical demonstration. It ships without a tokenizer
 or pretrained language weights.
 
+## Train a small language model and generate text
+
+```sh
+cargo run --release --locked -p tf-rs --bin tf-text -- --save garden.json --eval crates/tf-rs/data/text-eval.txt
+cargo run --release --locked -p tf-rs --bin tf-text -- --load garden.json --prompt "Sáng nay"
+cargo run --release --locked -p tf-rs --bin tf-text -- --resume garden.json --demo --steps 5 --save next.json
+```
+
+This example learns six Vietnamese sentences from scratch with a byte-level
+BPE tokenizer and a 14,448-parameter causal Transformer. The default completion
+is `Sáng nay trời xanh và gió nhẹ.` The example demonstrates memorization.
+The three evaluation sentences recombine familiar words. For your own UTF-8
+corpus use `--train FILE` with one document per line, including when resuming.
+
+Each native CI job publishes a `tf-text` archive with a trained `demo.json`,
+evaluation text, executable and [Vietnamese guide](docs/11-language.md).
+Use `--help` for sampling controls. All steps run locally on CPU.
+
 ## Try the residual CNN
 
 Run this command from the repository root.
@@ -199,6 +217,7 @@ run both CNN examples.
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |
+| Text | Byte BPE, WordPiece with a supplied vocabulary, tied embeddings, causal Transformer, KV cache, sampling, AdamW resume | CPU f32, right padding, 64 input tokens in the CLI demo. |
 | Sequences | LSTM, reset-after GRU, multi-head attention, Transformer encoder and encoder-decoder | Rust API, dense f32 inputs, quadratic attention memory. |
 | Training | SGD, Adam, AdamW, RMSprop, warmup and cosine decay, validation early stopping, bounded prefetch, TensorBoard | JSON checkpoints save model weights and BatchNorm moving statistics. Recreate the same architecture and optimizer separately. |
 | Graphs | Rust DAG executor, constant folding and reachability pruning | No automatic tracing, GPU backend, SavedModel import or TensorFlow checkpoint interchange. |
