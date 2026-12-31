@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tf_core::{Result, Tensor, TfError};
+use tf_core::{Result, Shape, Tensor, TfError};
 
 static NEXT_TENSOR_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -53,16 +53,19 @@ pub(crate) fn record_op(output_id: TensorId, op: BackwardOp) {
         }
         let inputs = op.input_ids();
         for tape_rc in tapes.iter() {
-            let mut tape = tape_rc.borrow_mut();
-            if !tape.recording {
-                continue;
-            }
-            if inputs.iter().any(|id| tape.watched.contains(id)) {
-                tape.watched.insert(output_id);
-                tape.entries.push(TapeEntry {
-                    output_id,
-                    op: op.clone(),
-                });
+            // Try borrow_mut safely: if a tape is currently executing its own backward pass,
+            // it has recording = false (and its state is NOT held borrowed across backward calls).
+            if let Ok(mut tape) = tape_rc.try_borrow_mut() {
+                if !tape.recording {
+                    continue;
+                }
+                if inputs.iter().any(|id| tape.watched.contains(id)) {
+                    tape.watched.insert(output_id);
+                    tape.entries.push(TapeEntry {
+                        output_id,
+                        op: op.clone(),
+                    });
+                }
             }
         }
     });
@@ -73,9 +76,10 @@ pub(crate) fn watch_trainable_var(id: TensorId) {
     ACTIVE_TAPES.with(|stack| {
         let tapes = stack.borrow();
         for tape_rc in tapes.iter() {
-            let mut tape = tape_rc.borrow_mut();
-            if tape.recording {
-                tape.watched.insert(id);
+            if let Ok(mut tape) = tape_rc.try_borrow_mut() {
+                if tape.recording {
+                    tape.watched.insert(id);
+                }
             }
         }
     });
@@ -83,16 +87,10 @@ pub(crate) fn watch_trainable_var(id: TensorId) {
 
 /// TensorFlow-style reverse-mode automatic differentiation tape (`tf.GradientTape`).
 ///
-/// While a `GradientTape` is alive on the current thread, all operations involving
-/// trainable `Variable`s (or explicitly `watch`ed `TrackedTensor`s) are recorded.
-///
-/// ```ignore
-/// let tape = GradientTape::new();
-/// let x = TrackedTensor::constant(Tensor::scalar(3.0));
-/// tape.watch(&x);
-/// let y = x.square()?; // y = x^2
-/// let dy_dx = tape.gradient_one(&y, x.id())?.unwrap(); // 6.0
-/// ```
+/// Supports:
+/// - Single-use and `persistent` tapes
+/// - **Higher-order derivatives** via nested `GradientTape`s (`gradients_tracked`)
+/// - Full **Jacobian** computation (`jacobian`)
 pub struct GradientTape {
     state: Rc<RefCell<TapeState>>,
 }
@@ -103,8 +101,7 @@ impl GradientTape {
         Self::with_options(false)
     }
 
-    /// Start a new persistent `GradientTape` that allows calling `gradient` multiple times
-    /// (matching `tf.GradientTape(persistent=True)`).
+    /// Start a new persistent `GradientTape` (`tf.GradientTape(persistent=True)`).
     pub fn persistent() -> Self {
         Self::with_options(true)
     }
@@ -117,17 +114,17 @@ impl GradientTape {
         Self { state }
     }
 
-    /// Ensure `tensor` is traced by this tape (like `tape.watch(tensor)`).
+    /// Ensure `tensor` is traced by this tape (`tape.watch(tensor)`).
     pub fn watch(&self, tensor: &TrackedTensor) {
         self.state.borrow_mut().watched.insert(tensor.id());
     }
 
-    /// Explicitly watch a `Variable`. (Trainable variables are watched automatically on read.)
+    /// Explicitly watch a `Variable`.
     pub fn watch_variable(&self, var: &Variable) {
         self.state.borrow_mut().watched.insert(var.id());
     }
 
-    /// Pause recording on this tape (like exiting a `with tape.stop_recording():` block).
+    /// Pause recording on this tape.
     pub fn stop_recording(&self) {
         self.state.borrow_mut().recording = false;
     }
@@ -137,31 +134,43 @@ impl GradientTape {
         self.state.borrow_mut().recording = true;
     }
 
-    /// Compute gradients of `target` with respect to a list of `TensorId` sources.
-    pub fn gradients(
+    /// Core backward engine returning `TrackedTensor` gradients.
+    ///
+    /// Crucially, `self.state` is NOT kept mutably borrowed while running `backward_tracked`
+    /// and ONLY `self` has recording paused — so any **outer** `GradientTape` on the stack
+    /// automatically records every backward operation for arbitrary higher-order derivatives!
+    pub fn gradients_tracked_with_seed(
         &self,
         target: &TrackedTensor,
         sources: &[TensorId],
-    ) -> Result<Vec<Option<Tensor>>> {
-        let mut st = self.state.borrow_mut();
-        if !st.persistent && st.consumed {
-            return Err(TfError::AutogradError(
-                "A non-persistent GradientTape can only be used to compute one set of gradients"
-                    .into(),
-            ));
-        }
-        // Pause recording during backward pass so backward ops don't record into this tape
-        let was_recording = st.recording;
-        st.recording = false;
+        output_grad: TrackedTensor,
+    ) -> Result<Vec<Option<TrackedTensor>>> {
+        let (entries_snapshot, was_recording, persistent) = {
+            let mut st = self.state.borrow_mut();
+            if !st.persistent && st.consumed {
+                return Err(TfError::AutogradError(
+                    "A non-persistent GradientTape can only be used to compute one set of gradients"
+                        .into(),
+                ));
+            }
+            let was_rec = st.recording;
+            st.recording = false;
+            let entries: Vec<(TensorId, BackwardOp)> = st
+                .entries
+                .iter()
+                .map(|e| (e.output_id, e.op.clone()))
+                .collect();
+            (entries, was_rec, st.persistent)
+        };
 
-        let mut grads: HashMap<TensorId, Tensor> = HashMap::new();
-        grads.insert(target.id(), target.tensor().ones_like());
+        let mut grads: HashMap<TensorId, TrackedTensor> = HashMap::new();
+        grads.insert(target.id(), output_grad);
 
-        for entry in st.entries.iter().rev() {
-            let Some(grad_out) = grads.get(&entry.output_id).cloned() else {
+        for (output_id, op) in entries_snapshot.into_iter().rev() {
+            let Some(grad_out) = grads.get(&output_id).cloned() else {
                 continue;
             };
-            let input_grads = entry.op.backward(&grad_out)?;
+            let input_grads = op.backward_tracked(&grad_out)?;
             for (in_id, g) in input_grads {
                 if let Some(existing) = grads.get_mut(&in_id) {
                     *existing = existing.add(&g)?;
@@ -171,15 +180,51 @@ impl GradientTape {
             }
         }
 
-        st.consumed = true;
-        if st.persistent {
-            st.recording = was_recording;
+        {
+            let mut st = self.state.borrow_mut();
+            st.consumed = true;
+            if persistent {
+                st.recording = was_recording;
+            }
         }
 
         Ok(sources.iter().map(|id| grads.get(id).cloned()).collect())
     }
 
-    /// Convenience helper: compute gradient of `target` with respect to a slice of `Variable`s.
+    /// Compute differentiable `TrackedTensor` gradients (for nested higher-order `GradientTape`).
+    pub fn gradients_tracked(
+        &self,
+        target: &TrackedTensor,
+        sources: &[TensorId],
+    ) -> Result<Vec<Option<TrackedTensor>>> {
+        let seed = TrackedTensor::constant(target.tensor().ones_like());
+        self.gradients_tracked_with_seed(target, sources, seed)
+    }
+
+    /// Compute differentiable `TrackedTensor` gradient with respect to a single `TensorId`.
+    pub fn gradient_one_tracked(
+        &self,
+        target: &TrackedTensor,
+        source: TensorId,
+    ) -> Result<Option<TrackedTensor>> {
+        let mut res = self.gradients_tracked(target, &[source])?;
+        Ok(res.pop().flatten())
+    }
+
+    /// Compute raw `Tensor` gradients of `target` with respect to `sources`.
+    pub fn gradients(
+        &self,
+        target: &TrackedTensor,
+        sources: &[TensorId],
+    ) -> Result<Vec<Option<Tensor>>> {
+        let tracked = self.gradients_tracked(target, sources)?;
+        Ok(tracked
+            .into_iter()
+            .map(|opt| opt.map(|t| t.into_tensor()))
+            .collect())
+    }
+
+    /// Compute raw `Tensor` gradients with respect to a slice of `Variable`s.
     pub fn gradients_for_vars(
         &self,
         target: &TrackedTensor,
@@ -189,7 +234,7 @@ impl GradientTape {
         self.gradients(target, &ids)
     }
 
-    /// Convenience helper: compute gradient with respect to a single `TensorId`.
+    /// Compute raw `Tensor` gradient with respect to a single `TensorId`.
     pub fn gradient_one(
         &self,
         target: &TrackedTensor,
@@ -197,6 +242,48 @@ impl GradientTape {
     ) -> Result<Option<Tensor>> {
         let mut res = self.gradients(target, &[source])?;
         Ok(res.pop().flatten())
+    }
+
+    /// Compute the full Jacobian matrix `dy/dx` of shape `[...target_shape, ...source_shape]`
+    /// (mirrors `tape.jacobian(target, source)`).
+    pub fn jacobian(
+        &self,
+        target: &TrackedTensor,
+        source: &TrackedTensor,
+    ) -> Result<Tensor> {
+        let out_n = target.numel();
+        let in_n = source.numel();
+        let mut jac_rows = Vec::with_capacity(out_n * in_n);
+
+        // Temporarily allow repeated passes on this tape for Jacobian rows
+        let prev_persistent = {
+            let mut st = self.state.borrow_mut();
+            let p = st.persistent;
+            st.persistent = true;
+            p
+        };
+
+        for i in 0..out_n {
+            let mut basis = vec![0.0f32; out_n];
+            basis[i] = 1.0;
+            let seed = TrackedTensor::constant(Tensor::from_vec(basis, target.shape().clone())?);
+            let mut g = self.gradients_tracked_with_seed(target, &[source.id()], seed)?;
+            if let Some(row) = g.pop().flatten() {
+                jac_rows.extend_from_slice(&row.to_vec()?);
+            } else {
+                jac_rows.extend(std::iter::repeat_n(0.0f32, in_n));
+            }
+        }
+
+        {
+            let mut st = self.state.borrow_mut();
+            st.persistent = prev_persistent;
+            st.consumed = true;
+        }
+
+        let mut jac_dims = target.dims().to_vec();
+        jac_dims.extend_from_slice(source.dims());
+        Tensor::from_vec(jac_rows, Shape::new(jac_dims))
     }
 }
 

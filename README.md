@@ -21,20 +21,17 @@ tensorflow-rust/
 └── README.md
 ```
 
-### Key Features Implemented (Phase 1)
+### Key Features Implemented (Phase 1 + Milestone 2)
 
-- **Core Tensor Engine (`tf-core`)**
-  - N-dimensional strided `Tensor` with reference-counted storage (`Arc`) and zero-copy views (`transpose`, `permute`, `squeeze`, `expand_dims`, `broadcast_to`, `slice_rows`, contiguous `reshape` with `-1` inference).
-  - Full NumPy/TensorFlow broadcasting for all elementwise operations.
-  - Pure-Rust multi-threaded **CPU Backend** (`Rayon` parallelism for large workloads, sequential zero-overhead fast paths for small tensors, cache-friendly `i-k-j` tiled `matmul` supporting 2D & batched N-D tensors).
-  - TensorFlow-standard **NHWC** `conv2d` and `max_pool2d` (`VALID` & `SAME` padding) with exact analytical backward kernels.
-  - Extensible `Backend` trait designed for plugging in `wgpu` / `CUDA` GPU backends in future phases without touching autograd or Keras layers.
-  - Zero-dependency deterministic PRNG (`SplitMix64` + `Xoshiro256++`) with `set_global_seed`.
+- **Core Tensor Engine & Memory Pool (`tf-core`)**
+  - **Multi-DType Storage**: Full 8-type lattice (`F16`, `BF16`, `F32`, `F64`, `I32`, `I64`, `U8`, `Bool`) with native 64-bit precision paths, zero-dependency IEEE-754 `f16`/`bf16` conversions, and `Tensor::cast`.
+  - **`BFCAllocator` + Copy-on-Write (`Arc::make_mut`)**: Power-of-2 best-fit memory pool with runtime stats (`BFCAllocator::global().stats()`) and zero-allocation in-place ops (`relu_inplace`, `sub_inplace`, `mul_scalar_inplace`) when uniquely owned.
+  - **Fancy Slicing, Boolean Masking & `einsum`**: `SliceArg` supporting negative indices, negative steps (`::-1`), `NewAxis`, `Ellipsis`, `boolean_mask`, and general Einstein summation (`Tensor::einsum("bhqd,bhkd->bhqk", ...)` with fast batched-matmul contraction).
+  - Pure-Rust multi-threaded **CPU Backend** (`Rayon` parallelism, blocked `matmul` for 2D & batched N-D, NHWC `conv2d` and `max_pool2d` with exact analytical backward kernels) behind an extensible `Backend` trait.
 
 - **Automatic Differentiation (`tf-autograd`)**
-  - Thread-local `GradientTape` (single-use and `persistent` modes) matching `tf.GradientTape` semantics.
-  - Mutable `Variable` (`tf.Variable`) automatically watched on read by active tapes.
-  - Exact VJP (Vector-Jacobian Product) rules with broadcast un-reduction (`unbroadcast_to`) across arithmetic, activations (`ReLU`, `LeakyReLU`, `Sigmoid`, `Tanh`, `GELU`, `Softmax`, `LogSoftmax`), reductions (`sum`, `mean`), `matmul`, `reshape`, `permute`, `conv2d`, and `max_pool2d`.
+  - **Higher-Order `GradientTape`**: Arbitrary N-th order differentiation via nested tapes (`d²y/dx²`, `d³y/dx³`, Hessians, WGAN-GP, PINNs), plus single-use & `persistent` modes.
+  - **`custom_gradient`** (`@tf.custom_gradient` / Straight-Through Estimator), full **`jacobian`**, differentiable **`einsum`**, and **Forward-Mode AD** (`DualTensor` / `forward_jvp`).
 
 - **Keras-like High-Level API (`tf-nn` / `tf_rs::keras`)**
   - Layers: `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `ActivationLayer`.
@@ -42,13 +39,12 @@ tensorflow-rust/
   - Losses: `MeanSquaredError`, `BinaryCrossentropy`, `CategoricalCrossentropy`, `SparseCategoricalCrossentropy`.
   - Optimizers: `SGD` (with momentum & weight decay), `Adam` / `AdamW`, `RMSprop`.
   - `Sequential` model with `summary()`, `fit()`, `predict()`, `evaluate_loss()`, `evaluate_accuracy()`, and JSON weight checkpoints (`save_weights` / `load_weights`).
-  - `Dataset::from_tensor_slices` with mini-batching and shuffling.
 
 - **Static Computational Graph Foundation (`tf-graph`)**
   - Static DAG IR (`Graph`, `Node`, `OpKind`) with **Constant Folding**, **Dead Code Elimination**, and topological graph execution.
 
 - **Python Bindings (`tf-python` / `tensorflow_rs`)**
-  - Native PyO3 extension module exposing `tf.constant`, `tf.Variable`, `with tf.GradientTape() as tape:`, `tf.matmul`, `tf.nn.*`, and `tf.keras.Sequential`.
+  - Native PyO3 extension with **PEP-3118 Buffer Protocol** (fast import from NumPy `ndarray`, `array.array`, `memoryview` + `.numpy()` / `.to_bytes()` export), Python fancy slicing (`t[1:3, ::-2, None]`, `t[..., -1]`, `t[t > 3.0]`), nested higher-order `GradientTape`, `tape.jacobian`, `tf.einsum`, `tf.autodiff.DualTensor`, and **GIL release (`allow_threads`)** during `fit`/`predict`.
 
 ---
 

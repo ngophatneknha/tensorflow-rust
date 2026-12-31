@@ -1,11 +1,16 @@
 """TensorFlow reimplemented in pure Rust (`tensorflow_rs`)."""
 
 from ._tensorflow_rs import (
+    DualTensor,
     GradientTape,
     Sequential as _RustSequential,
     Tensor,
     Variable,
+    allocator_stats,
+    boolean_mask,
+    cast,
     constant,
+    einsum,
     matmul,
     ones,
     random_normal,
@@ -16,6 +21,8 @@ from ._tensorflow_rs import (
     softmax,
     zeros,
 )
+
+newaxis = None
 
 
 def reduce_sum(x, axis=None, keepdims=False):
@@ -48,6 +55,11 @@ class _NNNamespace:
     relu = staticmethod(relu)
     sigmoid = staticmethod(sigmoid)
     softmax = staticmethod(softmax)
+
+
+class _AutodiffNamespace:
+    DualTensor = DualTensor
+    GradientTape = GradientTape
 
 
 # ---- Keras-compatible Layer & Model Wrappers ----
@@ -129,7 +141,7 @@ class LayerNormalization(_LayerSpec):
 
 
 class Sequential:
-    """Keras-compatible Sequential model backed by Rust."""
+    """Keras-compatible Sequential model backed by Rust (releases GIL during fit/predict)."""
 
     def __init__(self, layers=None):
         self._inner = _RustSequential()
@@ -215,21 +227,29 @@ class _KerasNamespace:
 
 random = _RandomNamespace()
 nn = _NNNamespace()
+autodiff = _AutodiffNamespace()
 keras = _KerasNamespace()
 
 __all__ = [
     "Tensor",
     "Variable",
     "GradientTape",
+    "DualTensor",
     "constant",
+    "cast",
     "zeros",
     "ones",
     "matmul",
+    "einsum",
+    "boolean_mask",
+    "allocator_stats",
     "reduce_sum",
     "reduce_mean",
     "reshape",
     "transpose",
+    "newaxis",
     "random",
     "nn",
+    "autodiff",
     "keras",
 ]

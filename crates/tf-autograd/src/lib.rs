@@ -1,9 +1,12 @@
-//! `tf-autograd`: Reverse-mode automatic differentiation (`tf.GradientTape` & `tf.Variable`).
+//! `tf-autograd`: Reverse-mode (`tf.GradientTape`, higher-order, custom gradients, Jacobian)
+//! and Forward-mode (`DualTensor` / `forward_jvp`) automatic differentiation.
 
+pub mod forward;
 pub mod op;
 pub mod tape;
 pub mod variable;
 
-pub use op::{BackwardOp, TensorId};
+pub use forward::{forward_jvp, DualTensor};
+pub use op::{BackwardOp, CustomVjpFn, TensorId};
 pub use tape::GradientTape;
 pub use variable::{TrackedTensor, Variable};

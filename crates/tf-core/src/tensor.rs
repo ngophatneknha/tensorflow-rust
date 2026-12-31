@@ -98,19 +98,20 @@ impl Tensor {
     pub fn zeros(shape: impl Into<Shape>) -> Self {
         let shape = shape.into();
         let n = shape.numel();
-        Self::from_vec(vec![0.0; n], shape).unwrap()
+        let buf = crate::allocator::PooledF32::zeros(n);
+        Self::from_storage(Storage::from_pooled_f32(buf), shape, DType::F32, Device::Cpu)
     }
 
     pub fn ones(shape: impl Into<Shape>) -> Self {
-        let shape = shape.into();
-        let n = shape.numel();
-        Self::from_vec(vec![1.0; n], shape).unwrap()
+        Self::full(shape, 1.0)
     }
 
     pub fn full(shape: impl Into<Shape>, value: f32) -> Self {
         let shape = shape.into();
         let n = shape.numel();
-        Self::from_vec(vec![value; n], shape).unwrap()
+        let mut buf = crate::allocator::PooledF32::zeros(n);
+        buf.as_mut_slice().fill(value);
+        Self::from_storage(Storage::from_pooled_f32(buf), shape, DType::F32, Device::Cpu)
     }
 
     pub fn zeros_like(&self) -> Self {
@@ -182,9 +183,107 @@ impl Tensor {
     }
 
     pub fn from_tensor_data(td: &TensorData) -> Result<Self> {
-        let mut t = Self::from_vec(td.values.clone(), td.shape.clone())?;
-        t.dtype = td.dtype;
-        Ok(t)
+        let t = Self::from_vec(td.values.clone(), td.shape.clone())?;
+        if td.dtype == DType::F32 {
+            Ok(t)
+        } else {
+            Ok(t.cast(td.dtype))
+        }
+    }
+
+    /// Construct a `float64` tensor.
+    pub fn from_vec_f64(data: Vec<f64>, shape: impl Into<Shape>) -> Result<Self> {
+        let shape = shape.into();
+        if data.len() != shape.numel() {
+            return Err(TfError::ShapeMismatch {
+                expected: shape.dims().to_vec(),
+                actual: vec![data.len()],
+            });
+        }
+        Ok(Self::from_storage(
+            Storage::from_f64(data),
+            shape,
+            DType::F64,
+            Device::Cpu,
+        ))
+    }
+
+    /// Construct an `int32` tensor.
+    pub fn from_vec_i32(data: Vec<i32>, shape: impl Into<Shape>) -> Result<Self> {
+        let shape = shape.into();
+        if data.len() != shape.numel() {
+            return Err(TfError::ShapeMismatch {
+                expected: shape.dims().to_vec(),
+                actual: vec![data.len()],
+            });
+        }
+        Ok(Self::from_storage(
+            Storage::from_i32(data),
+            shape,
+            DType::I32,
+            Device::Cpu,
+        ))
+    }
+
+    /// Construct an `int64` tensor.
+    pub fn from_vec_i64(data: Vec<i64>, shape: impl Into<Shape>) -> Result<Self> {
+        let shape = shape.into();
+        if data.len() != shape.numel() {
+            return Err(TfError::ShapeMismatch {
+                expected: shape.dims().to_vec(),
+                actual: vec![data.len()],
+            });
+        }
+        Ok(Self::from_storage(
+            Storage::from_i64(data),
+            shape,
+            DType::I64,
+            Device::Cpu,
+        ))
+    }
+
+    /// Construct a `uint8` tensor.
+    pub fn from_vec_u8(data: Vec<u8>, shape: impl Into<Shape>) -> Result<Self> {
+        let shape = shape.into();
+        if data.len() != shape.numel() {
+            return Err(TfError::ShapeMismatch {
+                expected: shape.dims().to_vec(),
+                actual: vec![data.len()],
+            });
+        }
+        Ok(Self::from_storage(
+            Storage::from_u8(data),
+            shape,
+            DType::U8,
+            Device::Cpu,
+        ))
+    }
+
+    /// Construct a `bool` tensor.
+    pub fn from_vec_bool(data: Vec<bool>, shape: impl Into<Shape>) -> Result<Self> {
+        let shape = shape.into();
+        if data.len() != shape.numel() {
+            return Err(TfError::ShapeMismatch {
+                expected: shape.dims().to_vec(),
+                actual: vec![data.len()],
+            });
+        }
+        Ok(Self::from_storage(
+            Storage::from_bool(data),
+            shape,
+            DType::Bool,
+            Device::Cpu,
+        ))
+    }
+
+    /// Cast this tensor to `target` DType (`tf.cast`).
+    pub fn cast(&self, target: DType) -> Self {
+        if self.dtype == target {
+            return self.clone();
+        }
+        let c = self.contiguous().expect("contiguous failed during cast");
+        let new_storage = c.storage.cast(target);
+        Self::from_storage(new_storage, c.shape, target, c.device)
     }
 
     pub fn to_tensor_data(&self) -> Result<TensorData> {
@@ -237,6 +336,27 @@ impl Tensor {
         self.offset == 0 && self.shape.is_contiguous(&self.strides)
     }
 
+    /// Reference count of the underlying storage buffer (1 means uniquely owned, eligible for COW in-place ops).
+    #[inline]
+    pub fn ref_count(&self) -> usize {
+        self.storage.ref_count()
+    }
+
+    #[inline]
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    #[inline]
+    pub(crate) fn offset(&self) -> usize {
+        self.offset
+    }
+
+    #[inline]
+    pub(crate) fn from_parts(storage: Storage, shape: Shape, dtype: DType, device: Device) -> Self {
+        Self::from_storage(storage, shape, dtype, device)
+    }
+
     #[inline]
     pub fn view(&self) -> TensorView<'_> {
         TensorView {
@@ -284,13 +404,49 @@ impl Tensor {
         ))
     }
 
-    /// Copy tensor elements into a flat row-major `Vec<f32>`.
-    pub fn to_vec(&self) -> Result<Vec<f32>> {
-        let c = self.contiguous()?;
-        Ok(c.storage.cpu_slice()?[..c.numel()].to_vec())
+    /// Zero-copy borrow of contiguous `f32` memory (returns `None` if non-contiguous or not `F32`).
+    pub fn as_f32_slice(&self) -> Option<&[f32]> {
+        if self.is_contiguous() && self.dtype == DType::F32 {
+            self.storage.cpu_slice().ok().map(|s| &s[..self.numel()])
+        } else {
+            None
+        }
     }
 
-    /// Extract single scalar value from a 0-D or 1-element tensor.
+    /// Copy tensor elements into a flat row-major `Vec<f32>` (converting from any `DType`).
+    pub fn to_vec(&self) -> Result<Vec<f32>> {
+        let c = self.contiguous()?;
+        if c.dtype == DType::F32 {
+            Ok(c.storage.cpu_slice()?[..c.numel()].to_vec())
+        } else {
+            Ok(c.storage.to_f32_vec()[..c.numel()].to_vec())
+        }
+    }
+
+    /// Copy tensor elements into `Vec<f64>` (preserving full 64-bit precision for `F64`/`I64`).
+    pub fn to_vec_f64(&self) -> Result<Vec<f64>> {
+        let c = self.contiguous()?;
+        Ok(c.storage.to_f64_vec()[..c.numel()].to_vec())
+    }
+
+    pub fn to_vec_i64(&self) -> Result<Vec<i64>> {
+        let c = self.contiguous()?;
+        match c.storage.cpu_buffer()? {
+            crate::backend::CpuBuffer::I64(v) => Ok(v[..c.numel()].to_vec()),
+            crate::backend::CpuBuffer::I32(v) => Ok(v[..c.numel()].iter().map(|&x| x as i64).collect()),
+            _ => Ok(c.storage.to_f64_vec()[..c.numel()].iter().map(|&x| x as i64).collect()),
+        }
+    }
+
+    pub fn to_vec_bool(&self) -> Result<Vec<bool>> {
+        let c = self.contiguous()?;
+        match c.storage.cpu_buffer()? {
+            crate::backend::CpuBuffer::Bool(v) => Ok(v[..c.numel()].to_vec()),
+            _ => Ok(c.storage.to_f64_vec()[..c.numel()].iter().map(|&x| x != 0.0).collect()),
+        }
+    }
+
+    /// Extract single scalar value from a 0-D or 1-element tensor as `f32`.
     pub fn to_scalar(&self) -> Result<f32> {
         if self.numel() != 1 {
             return Err(TfError::InvalidShape {
@@ -298,7 +454,76 @@ impl Tensor {
                 reason: "to_scalar requires a tensor with exactly 1 element".into(),
             });
         }
-        Ok(self.storage.cpu_slice()?[self.offset])
+        Ok(self.storage.get_f64(self.offset) as f32)
+    }
+
+    /// Extract single scalar value as `f64`.
+    pub fn to_scalar_f64(&self) -> Result<f64> {
+        if self.numel() != 1 {
+            return Err(TfError::InvalidShape {
+                shape: self.dims().to_vec(),
+                reason: "to_scalar_f64 requires a tensor with exactly 1 element".into(),
+            });
+        }
+        Ok(self.storage.get_f64(self.offset))
+    }
+
+    // ---- Copy-on-Write In-Place Mutations (Zero-Allocation when ref_count == 1) ----
+
+    /// Ensure this tensor is contiguous and uniquely owned (COW), then apply `f` to `f32` elements in place.
+    fn cow_mutate_f32<F: FnOnce(&mut [f32])>(&mut self, f: F) -> Result<()> {
+        if !self.is_contiguous() {
+            *self = self.contiguous()?;
+        }
+        let n = self.numel();
+        let slice = self.storage.make_mut_f32()?;
+        f(&mut slice[..n]);
+        Ok(())
+    }
+
+    /// In-place ReLU via Copy-on-Write (`Arc::make_mut`). Zero allocation when uniquely owned.
+    pub fn relu_inplace(&mut self) -> Result<()> {
+        self.cow_mutate_f32(|s| {
+            for x in s {
+                if *x < 0.0 {
+                    *x = 0.0;
+                }
+            }
+        })
+    }
+
+    /// In-place scalar addition via Copy-on-Write.
+    pub fn add_scalar_inplace(&mut self, val: f32) -> Result<()> {
+        self.cow_mutate_f32(|s| {
+            for x in s {
+                *x += val;
+            }
+        })
+    }
+
+    /// In-place scalar multiplication via Copy-on-Write.
+    pub fn mul_scalar_inplace(&mut self, val: f32) -> Result<()> {
+        self.cow_mutate_f32(|s| {
+            for x in s {
+                *x *= val;
+            }
+        })
+    }
+
+    /// In-place subtraction of a same-shape contiguous `F32` tensor via Copy-on-Write.
+    pub fn sub_inplace(&mut self, rhs: &Tensor) -> Result<()> {
+        if self.shape == rhs.shape && self.dtype == DType::F32 && rhs.dtype == DType::F32 {
+            let rhs_c = rhs.contiguous()?;
+            let rhs_s = rhs_c.storage.cpu_slice()?;
+            self.cow_mutate_f32(|s| {
+                for (a, &b) in s.iter_mut().zip(rhs_s.iter()) {
+                    *a -= b;
+                }
+            })
+        } else {
+            *self = self.sub(rhs)?;
+            Ok(())
+        }
     }
 
     // ---- Shape / View Operations ----
@@ -561,9 +786,57 @@ impl Tensor {
     fn binary_op(&self, op: BinaryOp, other: &Tensor) -> Result<Self> {
         self.ensure_same_device(other)?;
         let out_shape = self.shape.broadcast_with(&other.shape)?;
+
+        // Fast path: both F32
+        if self.dtype == DType::F32 && other.dtype == DType::F32 {
+            let backend = backend_for(self.device)?;
+            let storage = backend.binary_op(op, &self.view(), &other.view(), &out_shape)?;
+            return Ok(Self::from_storage(storage, out_shape, DType::F32, self.device));
+        }
+
+        // Native 64-bit precision path when either operand is F64
+        if self.dtype == DType::F64 || other.dtype == DType::F64 {
+            let a_c = self.broadcast_to(out_shape.clone())?.contiguous()?;
+            let b_c = other.broadcast_to(out_shape.clone())?.contiguous()?;
+            let av = a_c.to_vec_f64()?;
+            let bv = b_c.to_vec_f64()?;
+            let out: Vec<f64> = av
+                .iter()
+                .zip(bv.iter())
+                .map(|(&x, &y)| match op {
+                    BinaryOp::Add => x + y,
+                    BinaryOp::Sub => x - y,
+                    BinaryOp::Mul => x * y,
+                    BinaryOp::Div => x / y,
+                    BinaryOp::Pow => x.powf(y),
+                    BinaryOp::Max => x.max(y),
+                    BinaryOp::Min => x.min(y),
+                    BinaryOp::Eq => if (x - y).abs() <= f64::EPSILON { 1.0 } else { 0.0 },
+                    BinaryOp::Gt => if x > y { 1.0 } else { 0.0 },
+                    BinaryOp::Lt => if x < y { 1.0 } else { 0.0 },
+                    BinaryOp::Ge => if x >= y { 1.0 } else { 0.0 },
+                    BinaryOp::Le => if x <= y { 1.0 } else { 0.0 },
+                })
+                .collect();
+            return Tensor::from_vec_f64(out, out_shape);
+        }
+
+        // General multi-dtype path (F16, BF16, I32, I64, U8, Bool): compute in F32 & cast back
+        let target_dtype = self.dtype;
+        let a_f32 = self.cast(DType::F32);
+        let b_f32 = other.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.binary_op(op, &self.view(), &other.view(), &out_shape)?;
-        Ok(Self::from_storage(storage, out_shape, self.dtype, self.device))
+        let storage = backend.binary_op(op, &a_f32.view(), &b_f32.view(), &out_shape)?;
+        let out_f32 = Self::from_storage(storage, out_shape, DType::F32, self.device);
+        let is_cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Gt | BinaryOp::Lt | BinaryOp::Ge | BinaryOp::Le
+        );
+        if is_cmp {
+            Ok(out_f32.cast(DType::Bool))
+        } else {
+            Ok(out_f32.cast(target_dtype))
+        }
     }
 
     pub fn add(&self, other: &Tensor) -> Result<Self> {
@@ -626,22 +899,34 @@ impl Tensor {
             .shape
             .broadcast_with(&x.shape)?
             .broadcast_with(&y.shape)?;
+        let c_f32 = cond.cast(DType::F32);
+        let x_f32 = x.cast(DType::F32);
+        let y_f32 = y.cast(DType::F32);
         let backend = backend_for(cond.device)?;
-        let storage = backend.where_cond(&cond.view(), &x.view(), &y.view(), &out_shape)?;
-        Ok(Self::from_storage(storage, out_shape, x.dtype, x.device))
+        let storage =
+            backend.where_cond(&c_f32.view(), &x_f32.view(), &y_f32.view(), &out_shape)?;
+        let out = Self::from_storage(storage, out_shape, DType::F32, x.device);
+        Ok(out.cast(x.dtype))
     }
 
     // ---- Elementwise Unary Operations ----
 
     fn unary_op(&self, op: UnaryOp) -> Result<Self> {
+        if self.dtype == DType::F32 {
+            let backend = backend_for(self.device)?;
+            let storage = backend.unary_op(op, &self.view())?;
+            return Ok(Self::from_storage(
+                storage,
+                self.shape.clone(),
+                DType::F32,
+                self.device,
+            ));
+        }
+        let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.unary_op(op, &self.view())?;
-        Ok(Self::from_storage(
-            storage,
-            self.shape.clone(),
-            self.dtype,
-            self.device,
-        ))
+        let storage = backend.unary_op(op, &a_f32.view())?;
+        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+            .cast(self.dtype))
     }
 
     pub fn neg(&self) -> Result<Self> {
@@ -685,25 +970,19 @@ impl Tensor {
     }
 
     pub fn leaky_relu(&self, alpha: f32) -> Result<Self> {
+        let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.leaky_relu(&self.view(), alpha)?;
-        Ok(Self::from_storage(
-            storage,
-            self.shape.clone(),
-            self.dtype,
-            self.device,
-        ))
+        let storage = backend.leaky_relu(&a_f32.view(), alpha)?;
+        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+            .cast(self.dtype))
     }
 
     pub fn clamp(&self, min: f32, max: f32) -> Result<Self> {
+        let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.clamp(&self.view(), min, max)?;
-        Ok(Self::from_storage(
-            storage,
-            self.shape.clone(),
-            self.dtype,
-            self.device,
-        ))
+        let storage = backend.clamp(&a_f32.view(), min, max)?;
+        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+            .cast(self.dtype))
     }
 
     // ---- Linear Algebra ----
@@ -737,9 +1016,11 @@ impl Tensor {
         out_dims.push(n);
         let out_shape = Shape::new(out_dims);
 
+        let a_f32 = self.cast(DType::F32);
+        let b_f32 = other.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.matmul(&self.view(), &other.view(), &out_shape)?;
-        Ok(Self::from_storage(storage, out_shape, self.dtype, self.device))
+        let storage = backend.matmul(&a_f32.view(), &b_f32.view(), &out_shape)?;
+        Ok(Self::from_storage(storage, out_shape, DType::F32, self.device).cast(self.dtype))
     }
 
     // ---- Reductions ----
@@ -772,9 +1053,10 @@ impl Tensor {
             }
         }
         let out_shape = Shape::new(out_dims);
+        let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
-        let storage = backend.reduce(op, &self.view(), &norm_axes, &out_shape)?;
-        Ok(Self::from_storage(storage, out_shape, self.dtype, self.device))
+        let storage = backend.reduce(op, &a_f32.view(), &norm_axes, &out_shape)?;
+        Ok(Self::from_storage(storage, out_shape, DType::F32, self.device).cast(self.dtype))
     }
 
     pub fn sum(&self) -> Result<Self> {

@@ -266,5 +266,249 @@ fn test_custom_tape_linear_regression() {
         opt.apply_gradients(&[(grads[0].clone(), w.clone()), (grads[1].clone(), b.clone())])
             .unwrap();
     }
-    assert_close(&[w.value().to_scalar().unwrap(), b.value().to_scalar().unwrap()], &[2.0, 1.0], 1e-2);
+    assert_close(
+        &[w.value().to_scalar().unwrap(), b.value().to_scalar().unwrap()],
+        &[2.0, 1.0],
+        1e-2,
+    );
+}
+
+// ============================================================
+// Milestone 2 Tests
+// ============================================================
+
+#[test]
+fn test_bfc_allocator_and_cow_inplace() {
+    use tf_rs::BFCAllocator;
+
+    // Repeated medium allocations should hit the BFCAllocator free bin pool
+    let before = BFCAllocator::global().stats();
+    for _ in 0..10 {
+        let t = Tensor::zeros([32, 32]); // 1024 f32 -> 4 KB bin
+        assert_eq!(t.numel(), 1024);
+    }
+    let after = BFCAllocator::global().stats();
+    assert!(
+        after.pool_hits > before.pool_hits,
+        "Expected BFCAllocator pool hits to increase: before={before:?}, after={after:?}"
+    );
+
+    // Copy-on-Write: uniquely owned tensor mutates in place without cloning
+    let mut a = Tensor::from_1d(&[-2.0, 3.0, -1.0, 5.0]);
+    assert_eq!(a.ref_count(), 1);
+    a.relu_inplace().unwrap();
+    assert_close(&a.to_vec().unwrap(), &[0.0, 3.0, 0.0, 5.0], 1e-6);
+
+    // Shared tensor (ref_count == 2) triggers COW clone, leaving original untouched
+    let original = Tensor::from_1d(&[1.0, 2.0, 3.0]);
+    let mut shared = original.clone();
+    assert_eq!(original.ref_count(), 2);
+    shared.mul_scalar_inplace(10.0).unwrap();
+    assert_close(&original.to_vec().unwrap(), &[1.0, 2.0, 3.0], 1e-6);
+    assert_close(&shared.to_vec().unwrap(), &[10.0, 20.0, 30.0], 1e-6);
+    assert_eq!(original.ref_count(), 1);
+    assert_eq!(shared.ref_count(), 1);
+}
+
+#[test]
+fn test_multi_dtype_precision_and_casting() {
+    use tf_rs::DType;
+
+    // Native 64-bit precision test (1e15 + 1.0 - 1e15 == 1.0, impossible in f32!)
+    let big = Tensor::from_vec_f64(vec![1e15], [1]).unwrap();
+    let one = Tensor::from_vec_f64(vec![1.0], [1]).unwrap();
+    let diff = big.add(&one).unwrap().sub(&big).unwrap();
+    assert_eq!(diff.dtype(), DType::F64);
+    assert!((diff.to_scalar_f64().unwrap() - 1.0).abs() < 1e-9);
+
+    // f16 & bf16 round-trip casting
+    let src = Tensor::from_1d(&[0.0, 1.5, -3.25, 42.0]);
+    let as_f16 = src.cast(DType::F16);
+    assert_eq!(as_f16.dtype(), DType::F16);
+    assert_close(&as_f16.cast(DType::F32).to_vec().unwrap(), &[0.0, 1.5, -3.25, 42.0], 1e-2);
+
+    let as_bf16 = src.cast(DType::BF16);
+    assert_eq!(as_bf16.dtype(), DType::BF16);
+    assert_close(&as_bf16.cast(DType::F32).to_vec().unwrap(), &[0.0, 1.5, -3.25, 42.0], 0.5);
+
+    // i64 & bool
+    let ints = Tensor::from_vec_i64(vec![10, 20, 30], [3]).unwrap();
+    assert_eq!(ints.dtype(), DType::I64);
+    assert_eq!(ints.to_vec_i64().unwrap(), vec![10, 20, 30]);
+
+    let mask = Tensor::from_vec_bool(vec![true, false, true], [3]).unwrap();
+    assert_eq!(mask.dtype(), DType::Bool);
+    assert_eq!(mask.to_vec_bool().unwrap(), vec![true, false, true]);
+}
+
+#[test]
+fn test_fancy_slicing_and_boolean_mask() {
+    use tf_rs::SliceArg;
+
+    // 3x4 matrix: [[0,1,2,3], [4,5,6,7], [8,9,10,11]]
+    let data: Vec<f32> = (0..12).map(|x| x as f32).collect();
+    let t = Tensor::from_vec(data, [3, 4]).unwrap();
+
+    // t[1:3, ::-2, None] -> rows 1..3, cols [3, 1], newaxis -> shape [2, 2, 1]
+    let sliced = t
+        .slice(&[
+            SliceArg::range(Some(1), Some(3), 1),
+            SliceArg::range(None, None, -2),
+            SliceArg::NewAxis,
+        ])
+        .unwrap();
+    assert_eq!(sliced.dims(), &[2, 2, 1]);
+    assert_close(&sliced.to_vec().unwrap(), &[7.0, 5.0, 11.0, 9.0], 1e-6);
+
+    // Ellipsis + negative index: t[..., -1] -> [3, 7, 11]
+    let last_col = t.slice(&[SliceArg::Ellipsis, SliceArg::Index(-1)]).unwrap();
+    assert_eq!(last_col.dims(), &[3]);
+    assert_close(&last_col.to_vec().unwrap(), &[3.0, 7.0, 11.0], 1e-6);
+
+    // Boolean masking
+    let mask = Tensor::from_vec_bool(vec![true, false, true], [3]).unwrap();
+    let selected = t.boolean_mask(&mask).unwrap();
+    assert_eq!(selected.dims(), &[2, 4]);
+    assert_close(
+        &selected.to_vec().unwrap(),
+        &[0.0, 1.0, 2.0, 3.0, 8.0, 9.0, 10.0, 11.0],
+        1e-6,
+    );
+}
+
+#[test]
+fn test_einsum_and_differentiable_einsum() {
+    set_global_seed(321);
+    // 1. Attention score contraction: bhqd,bhkd->bhqk
+    let q_raw = Tensor::rand_normal([2, 2, 3, 4], 0.0, 1.0);
+    let k_raw = Tensor::rand_normal([2, 2, 5, 4], 0.0, 1.0);
+    let scores = Tensor::einsum("bhqd,bhkd->bhqk", &[&q_raw, &k_raw]).unwrap();
+    let expected = q_raw.matmul(&k_raw.transpose_axes(-2, -1).unwrap()).unwrap();
+    assert_eq!(scores.dims(), &[2, 2, 3, 5]);
+    assert_close(&scores.to_vec().unwrap(), &expected.to_vec().unwrap(), 1e-4);
+
+    // 2. Trace: ii->
+    let m = Tensor::from_2d(&[&[1.0, 2.0], &[3.0, 4.0]]).unwrap();
+    let tr = Tensor::einsum("ii->", &[&m]).unwrap();
+    assert_close(&[tr.to_scalar().unwrap()], &[5.0], 1e-6);
+
+    // 3. Differentiable einsum verified with finite differences
+    let q_var = Variable::new(q_raw.clone());
+    let k_var = Variable::new(k_raw.clone());
+    let tape = GradientTape::new();
+    let y = TrackedTensor::einsum("bhqd,bhkd->bhqk", &[&q_var.read(), &k_var.read()])
+        .unwrap()
+        .square()
+        .unwrap()
+        .mean()
+        .unwrap();
+    let grads = tape.gradients_for_vars(&y, &[q_var, k_var]).unwrap();
+
+    let num_dq = numerical_grad(&q_raw, 1e-3, |q| {
+        Tensor::einsum("bhqd,bhkd->bhqk", &[q, &k_raw])
+            .unwrap()
+            .square()
+            .unwrap()
+            .mean()
+            .unwrap()
+    });
+    let num_dk = numerical_grad(&k_raw, 1e-3, |k| {
+        Tensor::einsum("bhqd,bhkd->bhqk", &[&q_raw, k])
+            .unwrap()
+            .square()
+            .unwrap()
+            .mean()
+            .unwrap()
+    });
+    assert_close(&grads[0].as_ref().unwrap().to_vec().unwrap(), &num_dq, 5e-3);
+    assert_close(&grads[1].as_ref().unwrap().to_vec().unwrap(), &num_dk, 5e-3);
+}
+
+#[test]
+fn test_higher_order_gradient_tape_2nd_and_3rd_order() {
+    // 1. Polynomial y = x^3 at x = 3 -> y' = 27, y'' = 18, y''' = 6
+    let x = Variable::new(Tensor::scalar(3.0));
+    let tape3 = GradientTape::new();
+    let d2y = {
+        let tape2 = GradientTape::new();
+        let dy = {
+            let tape1 = GradientTape::new();
+            let y = x.read().pow_scalar(3.0).unwrap();
+            tape1.gradient_one_tracked(&y, x.id()).unwrap().unwrap()
+        };
+        assert_close(&[dy.to_scalar().unwrap()], &[27.0], 1e-4);
+        tape2.gradient_one_tracked(&dy, x.id()).unwrap().unwrap()
+    };
+    assert_close(&[d2y.to_scalar().unwrap()], &[18.0], 1e-4);
+    let d3y = tape3.gradient_one(&d2y, x.id()).unwrap().unwrap();
+    assert_close(&[d3y.to_scalar().unwrap()], &[6.0], 1e-4);
+
+    // 2. Transcendental y = exp(2*x) at x = 0.5 -> y' = 2e, y'' = 4e
+    let z = Variable::new(Tensor::scalar(0.5));
+    let t2 = GradientTape::new();
+    let dz = {
+        let t1 = GradientTape::new();
+        let y = z.read().mul_scalar(2.0).unwrap().exp().unwrap();
+        t1.gradient_one_tracked(&y, z.id()).unwrap().unwrap()
+    };
+    let d2z = t2.gradient_one(&dz, z.id()).unwrap().unwrap();
+    let e = 1.0f32.exp();
+    assert_close(&[dz.to_scalar().unwrap(), d2z.to_scalar().unwrap()], &[2.0 * e, 4.0 * e], 1e-4);
+}
+
+#[test]
+fn test_custom_gradient_straight_through_estimator() {
+    use std::sync::Arc;
+
+    // Straight-Through Estimator (STE): forward rounds to nearest integer, backward passes grad unchanged
+    let x = Variable::new(Tensor::from_1d(&[1.2, 2.7, -0.4]));
+    let tape = GradientTape::new();
+    let xv = x.read();
+    let rounded_vals: Vec<f32> = xv.to_vec().unwrap().into_iter().map(|v| v.round()).collect();
+    let rounded = Tensor::from_vec(rounded_vals, xv.shape().clone()).unwrap();
+    let q = TrackedTensor::custom_gradient(
+        &[&xv],
+        rounded,
+        Arc::new(|grad_out: &TrackedTensor| Ok(vec![grad_out.clone()])),
+    );
+    let loss = q.mul_scalar(3.0).unwrap().sum().unwrap();
+    assert_close(&[loss.to_scalar().unwrap()], &[(1.0 + 3.0 + 0.0) * 3.0], 1e-5);
+    let dx = tape.gradient_one(&loss, x.id()).unwrap().unwrap();
+    assert_close(&dx.to_vec().unwrap(), &[3.0, 3.0, 3.0], 1e-5);
+}
+
+#[test]
+fn test_jacobian_and_forward_mode_jvp() {
+    use tf_rs::forward_jvp;
+
+    // f([x0, x1]) = [x0^2 + x1, 3*x0*x1] at x = [2.0, 5.0]
+    // J = [[2*x0, 1], [3*x1, 3*x0]] = [[4, 1], [15, 6]]
+    let x_raw = Tensor::from_1d(&[2.0, 5.0]);
+    let x = TrackedTensor::constant(x_raw.clone());
+    let tape = GradientTape::new();
+    tape.watch(&x);
+    let w = TrackedTensor::constant(Tensor::from_2d(&[&[1.0, 3.0], &[2.0, -1.0]]).unwrap());
+    let y = x.reshape(&[1, 2]).unwrap().matmul(&w).unwrap().square().unwrap().reshape(&[2]).unwrap();
+    // y0 = (x0 + 2*x1)^2 = (12)^2 = 144 -> dy0/dx = [24, 48]
+    // y1 = (3*x0 - x1)^2 = (1)^2 = 1    -> dy1/dx = [6, -2]
+    let jac = tape.jacobian(&y, &x).unwrap();
+    assert_eq!(jac.dims(), &[2, 2]);
+    assert_close(&jac.to_vec().unwrap(), &[24.0, 48.0, 6.0, -2.0], 1e-4);
+
+    // Verify Forward-Mode JVP matches J · v for v = [0.5, -1.0]
+    let v = Tensor::from_1d(&[0.5, -1.0]);
+    let (primal, jvp) = forward_jvp(x_raw, v.clone(), |dx| {
+        let w_const = tf_rs::DualTensor::constant(
+            Tensor::from_2d(&[&[1.0, 3.0], &[2.0, -1.0]]).unwrap(),
+        );
+        let x2d = tf_rs::DualTensor::new(
+            dx.primal.reshape(&[1, 2])?,
+            dx.tangent.reshape(&[1, 2])?,
+        )?;
+        x2d.matmul(&w_const)?.square()
+    })
+    .unwrap();
+    assert_close(&primal.to_vec().unwrap(), &[144.0, 1.0], 1e-4);
+    // J · v = [24*0.5 + 48*(-1), 6*0.5 + (-2)*(-1)] = [-36.0, 5.0]
+    assert_close(&jvp.to_vec().unwrap(), &[-36.0, 5.0], 1e-4);
 }

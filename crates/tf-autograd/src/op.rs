@@ -1,11 +1,21 @@
+use crate::variable::TrackedTensor;
+use std::fmt;
+use std::sync::Arc;
 use tf_core::{Padding, Result, Shape, Tensor};
 
 /// Unique identifier for a tensor or variable node tracked by a `GradientTape`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TensorId(pub u64);
 
+/// Type alias for user-defined custom VJP closures (`@tf.custom_gradient`).
+pub type CustomVjpFn = Arc<dyn Fn(&TrackedTensor) -> Result<Vec<TrackedTensor>> + Send + Sync>;
+
 /// Backward VJP (Vector-Jacobian Product) operation recorded on a `GradientTape`.
-#[derive(Debug, Clone)]
+///
+/// Operands are stored as `TrackedTensor`s so that computing `backward_tracked`
+/// inside an outer `GradientTape` automatically builds the higher-order derivative graph
+/// (enabling 2nd, 3rd, ..., N-th order differentiation, Hessians, WGAN-GP, and PINNs).
+#[derive(Clone)]
 pub enum BackwardOp {
     Add {
         lhs_id: TensorId,
@@ -20,20 +30,15 @@ pub enum BackwardOp {
         rhs_shape: Shape,
     },
     Mul {
-        lhs_id: TensorId,
-        rhs_id: TensorId,
-        lhs: Tensor,
-        rhs: Tensor,
+        lhs: TrackedTensor,
+        rhs: TrackedTensor,
     },
     Div {
-        lhs_id: TensorId,
-        rhs_id: TensorId,
-        lhs: Tensor,
-        rhs: Tensor,
+        lhs: TrackedTensor,
+        rhs: TrackedTensor,
     },
     PowScalar {
-        base_id: TensorId,
-        base: Tensor,
+        base: TrackedTensor,
         exp: f32,
     },
     Neg {
@@ -41,60 +46,50 @@ pub enum BackwardOp {
     },
     Exp {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
     },
     Log {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     Sqrt {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
     },
     Square {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     Sin {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     Cos {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     Tanh {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
     },
     Sigmoid {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
     },
     Relu {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     LeakyRelu {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
         alpha: f32,
     },
     Gelu {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
     },
     Clamp {
-        x_id: TensorId,
-        x: Tensor,
+        x: TrackedTensor,
         min: f32,
         max: f32,
     },
     MatMul {
-        lhs_id: TensorId,
-        rhs_id: TensorId,
-        lhs: Tensor,
-        rhs: Tensor,
+        lhs: TrackedTensor,
+        rhs: TrackedTensor,
     },
     Reshape {
         x_id: TensorId,
@@ -103,6 +98,14 @@ pub enum BackwardOp {
     Permute {
         x_id: TensorId,
         inv_perm: Vec<usize>,
+    },
+    ExpandDims {
+        x_id: TensorId,
+        axis: isize,
+    },
+    BroadcastTo {
+        x_id: TensorId,
+        input_shape: Shape,
     },
     Sum {
         x_id: TensorId,
@@ -119,19 +122,17 @@ pub enum BackwardOp {
     },
     Softmax {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
         axis: isize,
     },
     LogSoftmax {
         x_id: TensorId,
-        out: Tensor,
+        out: TrackedTensor,
         axis: isize,
     },
     Conv2d {
-        input_id: TensorId,
-        kernel_id: TensorId,
-        input: Tensor,
-        kernel: Tensor,
+        input: TrackedTensor,
+        kernel: TrackedTensor,
         strides: [usize; 2],
         padding: Padding,
     },
@@ -144,14 +145,41 @@ pub enum BackwardOp {
         x_id: TensorId,
         mask: Tensor,
     },
+    WhereCond {
+        cond: Tensor,
+        x_id: TensorId,
+        y_id: TensorId,
+        x_shape: Shape,
+        y_shape: Shape,
+    },
+    Einsum {
+        equation: String,
+        operands: Vec<TrackedTensor>,
+    },
+    Custom {
+        input_ids: Vec<TensorId>,
+        vjp: CustomVjpFn,
+    },
 }
 
-fn expand_reduced_grad(
-    grad_out: &Tensor,
+impl fmt::Debug for BackwardOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BackwardOp::Custom { input_ids, .. } => f
+                .debug_struct("Custom")
+                .field("input_ids", input_ids)
+                .finish(),
+            _ => f.write_str("BackwardOp"),
+        }
+    }
+}
+
+fn expand_reduced_grad_tracked(
+    grad_out: &TrackedTensor,
     input_shape: &Shape,
     axes: &[usize],
     keep_dims: bool,
-) -> Result<Tensor> {
+) -> Result<TrackedTensor> {
     let mut g = grad_out.clone();
     if !keep_dims {
         let mut sorted_axes = axes.to_vec();
@@ -160,50 +188,56 @@ fn expand_reduced_grad(
             g = g.expand_dims(ax as isize)?;
         }
     }
-    g.broadcast_to(input_shape.clone())?.contiguous()
+    g.broadcast_to(input_shape.clone())
 }
 
 impl BackwardOp {
     /// Return all input `TensorId`s consumed by this operation.
     pub fn input_ids(&self) -> Vec<TensorId> {
         match self {
-            BackwardOp::Add { lhs_id, rhs_id, .. }
-            | BackwardOp::Sub { lhs_id, rhs_id, .. }
-            | BackwardOp::Mul { lhs_id, rhs_id, .. }
-            | BackwardOp::Div { lhs_id, rhs_id, .. }
-            | BackwardOp::MatMul { lhs_id, rhs_id, .. } => vec![*lhs_id, *rhs_id],
-            BackwardOp::Conv2d {
-                input_id,
-                kernel_id,
-                ..
-            } => vec![*input_id, *kernel_id],
-            BackwardOp::PowScalar { base_id, .. } => vec![*base_id],
+            BackwardOp::Add { lhs_id, rhs_id, .. } | BackwardOp::Sub { lhs_id, rhs_id, .. } => {
+                vec![*lhs_id, *rhs_id]
+            }
+            BackwardOp::Mul { lhs, rhs }
+            | BackwardOp::Div { lhs, rhs }
+            | BackwardOp::MatMul { lhs, rhs } => vec![lhs.id(), rhs.id()],
+            BackwardOp::Conv2d { input, kernel, .. } => vec![input.id(), kernel.id()],
+            BackwardOp::PowScalar { base, .. } => vec![base.id()],
+            BackwardOp::Log { x }
+            | BackwardOp::Square { x }
+            | BackwardOp::Sin { x }
+            | BackwardOp::Cos { x }
+            | BackwardOp::Relu { x }
+            | BackwardOp::LeakyRelu { x, .. }
+            | BackwardOp::Gelu { x }
+            | BackwardOp::Clamp { x, .. } => vec![x.id()],
             BackwardOp::Neg { x_id }
             | BackwardOp::Exp { x_id, .. }
-            | BackwardOp::Log { x_id, .. }
             | BackwardOp::Sqrt { x_id, .. }
-            | BackwardOp::Square { x_id, .. }
-            | BackwardOp::Sin { x_id, .. }
-            | BackwardOp::Cos { x_id, .. }
             | BackwardOp::Tanh { x_id, .. }
             | BackwardOp::Sigmoid { x_id, .. }
-            | BackwardOp::Relu { x_id, .. }
-            | BackwardOp::LeakyRelu { x_id, .. }
-            | BackwardOp::Gelu { x_id, .. }
-            | BackwardOp::Clamp { x_id, .. }
             | BackwardOp::Reshape { x_id, .. }
             | BackwardOp::Permute { x_id, .. }
+            | BackwardOp::ExpandDims { x_id, .. }
+            | BackwardOp::BroadcastTo { x_id, .. }
             | BackwardOp::Sum { x_id, .. }
             | BackwardOp::Mean { x_id, .. }
             | BackwardOp::Softmax { x_id, .. }
             | BackwardOp::LogSoftmax { x_id, .. }
             | BackwardOp::ScaleMask { x_id, .. } => vec![*x_id],
             BackwardOp::MaxPool2d { input_id, .. } => vec![*input_id],
+            BackwardOp::WhereCond { x_id, y_id, .. } => vec![*x_id, *y_id],
+            BackwardOp::Einsum { operands, .. } => operands.iter().map(|t| t.id()).collect(),
+            BackwardOp::Custom { input_ids, .. } => input_ids.clone(),
         }
     }
 
-    /// Compute the VJP (gradients with respect to each input given upstream `grad_out`).
-    pub fn backward(&self, grad_out: &Tensor) -> Result<Vec<(TensorId, Tensor)>> {
+    /// Differentiable VJP returning `TrackedTensor`s so nested `GradientTape`s can
+    /// record the backward pass for higher-order derivatives (2nd, 3rd, ... order).
+    pub fn backward_tracked(
+        &self,
+        grad_out: &TrackedTensor,
+    ) -> Result<Vec<(TensorId, TrackedTensor)>> {
         match self {
             BackwardOp::Add {
                 lhs_id,
@@ -225,23 +259,13 @@ impl BackwardOp {
                 (*rhs_id, grad_out.neg()?.unbroadcast_to(rhs_shape)?),
             ]),
 
-            BackwardOp::Mul {
-                lhs_id,
-                rhs_id,
-                lhs,
-                rhs,
-            } => {
+            BackwardOp::Mul { lhs, rhs } => {
                 let d_lhs = grad_out.mul(rhs)?.unbroadcast_to(lhs.shape())?;
                 let d_rhs = grad_out.mul(lhs)?.unbroadcast_to(rhs.shape())?;
-                Ok(vec![(*lhs_id, d_lhs), (*rhs_id, d_rhs)])
+                Ok(vec![(lhs.id(), d_lhs), (rhs.id(), d_rhs)])
             }
 
-            BackwardOp::Div {
-                lhs_id,
-                rhs_id,
-                lhs,
-                rhs,
-            } => {
+            BackwardOp::Div { lhs, rhs } => {
                 let d_lhs = grad_out.div(rhs)?.unbroadcast_to(lhs.shape())?;
                 let denom = rhs.square()?;
                 let d_rhs = grad_out
@@ -249,63 +273,66 @@ impl BackwardOp {
                     .mul(lhs)?
                     .div(&denom)?
                     .unbroadcast_to(rhs.shape())?;
-                Ok(vec![(*lhs_id, d_lhs), (*rhs_id, d_rhs)])
+                Ok(vec![(lhs.id(), d_lhs), (rhs.id(), d_rhs)])
             }
 
-            BackwardOp::PowScalar { base_id, base, exp } => {
+            BackwardOp::PowScalar { base, exp } => {
                 let local = base.pow_scalar(exp - 1.0)?.mul_scalar(*exp)?;
-                Ok(vec![(*base_id, grad_out.mul(&local)?)])
+                Ok(vec![(base.id(), grad_out.mul(&local)?)])
             }
 
             BackwardOp::Neg { x_id } => Ok(vec![(*x_id, grad_out.neg()?)]),
 
             BackwardOp::Exp { x_id, out } => Ok(vec![(*x_id, grad_out.mul(out)?)]),
 
-            BackwardOp::Log { x_id, x } => Ok(vec![(*x_id, grad_out.div(x)?)]),
+            BackwardOp::Log { x } => Ok(vec![(x.id(), grad_out.div(x)?)]),
 
             BackwardOp::Sqrt { x_id, out } => {
                 let two_out = out.mul_scalar(2.0)?;
                 Ok(vec![(*x_id, grad_out.div(&two_out)?)])
             }
 
-            BackwardOp::Square { x_id, x } => {
-                Ok(vec![(*x_id, grad_out.mul(x)?.mul_scalar(2.0)?)])
+            BackwardOp::Square { x } => {
+                Ok(vec![(x.id(), grad_out.mul(x)?.mul_scalar(2.0)?)])
             }
 
-            BackwardOp::Sin { x_id, x } => Ok(vec![(*x_id, grad_out.mul(&x.cos()?)?)]),
+            BackwardOp::Sin { x } => Ok(vec![(x.id(), grad_out.mul(&x.cos()?)?)]),
 
-            BackwardOp::Cos { x_id, x } => Ok(vec![(*x_id, grad_out.mul(&x.sin()?.neg()?)?)]),
+            BackwardOp::Cos { x } => Ok(vec![(x.id(), grad_out.mul(&x.sin()?.neg()?)?)]),
 
             BackwardOp::Tanh { x_id, out } => {
-                let one_minus = Tensor::scalar(1.0).sub(&out.square()?)?;
+                let one = TrackedTensor::constant(Tensor::scalar(1.0));
+                let one_minus = one.sub(&out.square()?)?;
                 Ok(vec![(*x_id, grad_out.mul(&one_minus)?)])
             }
 
             BackwardOp::Sigmoid { x_id, out } => {
-                let one_minus = Tensor::scalar(1.0).sub(out)?;
+                let one = TrackedTensor::constant(Tensor::scalar(1.0));
+                let one_minus = one.sub(out)?;
                 let local = out.mul(&one_minus)?;
                 Ok(vec![(*x_id, grad_out.mul(&local)?)])
             }
 
-            BackwardOp::Relu { x_id, x } => {
-                let mask = x.gt(&Tensor::scalar(0.0))?;
-                Ok(vec![(*x_id, grad_out.mul(&mask)?)])
+            BackwardOp::Relu { x } => {
+                let mask = x.tensor().gt(&Tensor::scalar(0.0))?;
+                Ok(vec![(x.id(), grad_out.apply_mask(mask)?)])
             }
 
-            BackwardOp::LeakyRelu { x_id, x, alpha } => {
-                let cond = x.gt(&Tensor::scalar(0.0))?;
+            BackwardOp::LeakyRelu { x, alpha } => {
+                let cond = x.tensor().gt(&Tensor::scalar(0.0))?;
                 let grad_neg = grad_out.mul_scalar(*alpha)?;
-                let dx = Tensor::where_cond(&cond, grad_out, &grad_neg)?;
-                Ok(vec![(*x_id, dx)])
+                let dx = TrackedTensor::where_cond(&cond, grad_out, &grad_neg)?;
+                Ok(vec![(x.id(), dx)])
             }
 
-            BackwardOp::Gelu { x_id, x } => {
+            BackwardOp::Gelu { x } => {
                 let c = (2.0f32 / std::f32::consts::PI).sqrt();
                 let x2 = x.square()?;
                 let x3 = x2.mul(x)?;
                 let inner = x.add(&x3.mul_scalar(0.044715)?)?.mul_scalar(c)?;
                 let t = inner.tanh()?;
-                let one_minus_t2 = Tensor::scalar(1.0).sub(&t.square()?)?;
+                let one = TrackedTensor::constant(Tensor::scalar(1.0));
+                let one_minus_t2 = one.sub(&t.square()?)?;
                 let du_dx = x2
                     .mul_scalar(3.0 * 0.044715)?
                     .add_scalar(1.0)?
@@ -313,27 +340,22 @@ impl BackwardOp {
                 let term1 = t.add_scalar(1.0)?.mul_scalar(0.5)?;
                 let term2 = x.mul(&one_minus_t2)?.mul(&du_dx)?.mul_scalar(0.5)?;
                 let local = term1.add(&term2)?;
-                Ok(vec![(*x_id, grad_out.mul(&local)?)])
+                Ok(vec![(x.id(), grad_out.mul(&local)?)])
             }
 
-            BackwardOp::Clamp { x_id, x, min, max } => {
-                let ge_min = x.ge(&Tensor::scalar(*min))?;
-                let le_max = x.le(&Tensor::scalar(*max))?;
+            BackwardOp::Clamp { x, min, max } => {
+                let ge_min = x.tensor().ge(&Tensor::scalar(*min))?;
+                let le_max = x.tensor().le(&Tensor::scalar(*max))?;
                 let mask = ge_min.mul(&le_max)?;
-                Ok(vec![(*x_id, grad_out.mul(&mask)?)])
+                Ok(vec![(x.id(), grad_out.apply_mask(mask)?)])
             }
 
-            BackwardOp::MatMul {
-                lhs_id,
-                rhs_id,
-                lhs,
-                rhs,
-            } => {
+            BackwardOp::MatMul { lhs, rhs } => {
                 let rhs_t = rhs.transpose_axes(-2, -1)?;
                 let lhs_t = lhs.transpose_axes(-2, -1)?;
                 let d_lhs = grad_out.matmul(&rhs_t)?.unbroadcast_to(lhs.shape())?;
                 let d_rhs = lhs_t.matmul(grad_out)?.unbroadcast_to(rhs.shape())?;
-                Ok(vec![(*lhs_id, d_lhs), (*rhs_id, d_rhs)])
+                Ok(vec![(lhs.id(), d_lhs), (rhs.id(), d_rhs)])
             }
 
             BackwardOp::Reshape { x_id, input_shape } => {
@@ -345,13 +367,21 @@ impl BackwardOp {
                 Ok(vec![(*x_id, grad_out.permute(inv_perm)?)])
             }
 
+            BackwardOp::ExpandDims { x_id, axis } => {
+                Ok(vec![(*x_id, grad_out.sum_axes(&[*axis], false)?)])
+            }
+
+            BackwardOp::BroadcastTo { x_id, input_shape } => {
+                Ok(vec![(*x_id, grad_out.unbroadcast_to(input_shape)?)])
+            }
+
             BackwardOp::Sum {
                 x_id,
                 input_shape,
                 axes,
                 keep_dims,
             } => {
-                let g = expand_reduced_grad(grad_out, input_shape, axes, *keep_dims)?;
+                let g = expand_reduced_grad_tracked(grad_out, input_shape, axes, *keep_dims)?;
                 Ok(vec![(*x_id, g)])
             }
 
@@ -362,7 +392,7 @@ impl BackwardOp {
                 keep_dims,
                 count,
             } => {
-                let g = expand_reduced_grad(grad_out, input_shape, axes, *keep_dims)?
+                let g = expand_reduced_grad_tracked(grad_out, input_shape, axes, *keep_dims)?
                     .div_scalar((*count).max(1) as f32)?;
                 Ok(vec![(*x_id, g)])
             }
@@ -380,28 +410,29 @@ impl BackwardOp {
             }
 
             BackwardOp::Conv2d {
-                input_id,
-                kernel_id,
                 input,
                 kernel,
                 strides,
                 padding,
             } => {
                 let d_input = Tensor::conv2d_backward_input(
-                    grad_out,
-                    kernel,
+                    grad_out.tensor(),
+                    kernel.tensor(),
                     input.shape(),
                     *strides,
                     *padding,
                 )?;
                 let d_kernel = Tensor::conv2d_backward_kernel(
-                    input,
-                    grad_out,
+                    input.tensor(),
+                    grad_out.tensor(),
                     kernel.shape(),
                     *strides,
                     *padding,
                 )?;
-                Ok(vec![(*input_id, d_input), (*kernel_id, d_kernel)])
+                Ok(vec![
+                    (input.id(), TrackedTensor::constant(d_input)),
+                    (kernel.id(), TrackedTensor::constant(d_kernel)),
+                ])
             }
 
             BackwardOp::MaxPool2d {
@@ -409,12 +440,60 @@ impl BackwardOp {
                 input_shape,
                 argmax_indices,
             } => {
-                let d_input =
-                    Tensor::max_pool2d_backward(grad_out, argmax_indices, input_shape)?;
-                Ok(vec![(*input_id, d_input)])
+                let d_input = Tensor::max_pool2d_backward(
+                    grad_out.tensor(),
+                    argmax_indices,
+                    input_shape,
+                )?;
+                Ok(vec![(*input_id, TrackedTensor::constant(d_input))])
             }
 
-            BackwardOp::ScaleMask { x_id, mask } => Ok(vec![(*x_id, grad_out.mul(mask)?)]),
+            BackwardOp::ScaleMask { x_id, mask } => {
+                Ok(vec![(*x_id, grad_out.apply_mask(mask.clone())?)])
+            }
+
+            BackwardOp::WhereCond {
+                cond,
+                x_id,
+                y_id,
+                x_shape,
+                y_shape,
+            } => {
+                let mask_x = cond.cast(tf_core::DType::F32);
+                let mask_y = Tensor::scalar(1.0).sub(&mask_x)?;
+                let dx = grad_out.apply_mask(mask_x)?.unbroadcast_to(x_shape)?;
+                let dy = grad_out.apply_mask(mask_y)?.unbroadcast_to(y_shape)?;
+                Ok(vec![(*x_id, dx), (*y_id, dy)])
+            }
+
+            BackwardOp::Einsum { equation, operands } => {
+                let raw_refs: Vec<&Tensor> = operands.iter().map(|t| t.tensor()).collect();
+                let spec = tf_core::einsum::parse_einsum(equation, &raw_refs)?;
+                let mut results = Vec::with_capacity(operands.len());
+                for (i, op_i) in operands.iter().enumerate() {
+                    // VJP for operand i: contract grad_out (with output_sub) and all other operands -> input_subs[i]
+                    let mut vjp_lhs_parts: Vec<String> = Vec::with_capacity(operands.len());
+                    let mut vjp_ops: Vec<&TrackedTensor> = Vec::with_capacity(operands.len());
+                    vjp_lhs_parts.push(spec.output_sub.iter().collect());
+                    vjp_ops.push(grad_out);
+                    for (j, op_j) in operands.iter().enumerate() {
+                        if j != i {
+                            vjp_lhs_parts.push(spec.input_subs[j].iter().collect());
+                            vjp_ops.push(op_j);
+                        }
+                    }
+                    let target_sub: String = spec.input_subs[i].iter().collect();
+                    let vjp_eq = format!("{}->{}", vjp_lhs_parts.join(","), target_sub);
+                    let raw_grad = TrackedTensor::einsum(&vjp_eq, &vjp_ops)?;
+                    results.push((op_i.id(), raw_grad.unbroadcast_to(op_i.shape())?));
+                }
+                Ok(results)
+            }
+
+            BackwardOp::Custom { input_ids, vjp } => {
+                let grads = vjp(grad_out)?;
+                Ok(input_ids.iter().copied().zip(grads).collect())
+            }
         }
     }
 }

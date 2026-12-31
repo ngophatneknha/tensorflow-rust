@@ -156,7 +156,38 @@ impl Backend for CpuBackend {
     }
 
     fn contiguous(&self, view: &TensorView<'_>) -> Result<Storage> {
-        Ok(Storage::from_vec(to_contiguous_vec(view)?))
+        let n = view.numel();
+        if view.is_contiguous() && n == view.storage.len() {
+            return Ok(view.storage.clone());
+        }
+        if view.storage.dtype() == crate::dtype::DType::F32 {
+            return Ok(Storage::from_vec(to_contiguous_vec(view)?));
+        }
+        let dims = view.shape.dims();
+        let rank = dims.len();
+        let mut phys = Vec::with_capacity(n);
+        if n > 0 {
+            if rank == 0 {
+                phys.push(view.offset);
+            } else {
+                let mut coords = vec![0usize; rank];
+                for _ in 0..n {
+                    let mut idx = view.offset;
+                    for d in 0..rank {
+                        idx += coords[d] * view.strides[d];
+                    }
+                    phys.push(idx);
+                    for d in (0..rank).rev() {
+                        coords[d] += 1;
+                        if coords[d] < dims[d] {
+                            break;
+                        }
+                        coords[d] = 0;
+                    }
+                }
+            }
+        }
+        Ok(view.storage.gather_indices(&phys))
     }
 
     fn binary_op(

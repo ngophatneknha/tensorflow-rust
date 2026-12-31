@@ -1,11 +1,11 @@
-use crate::op::{BackwardOp, TensorId};
+use crate::op::{BackwardOp, CustomVjpFn, TensorId};
 use crate::tape::{next_tensor_id, record_op, watch_trainable_var};
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::sync::{Arc, RwLock};
-use tf_core::{Padding, Result, Shape, Tensor};
+use tf_core::{DType, Padding, Result, Shape, SliceArg, Tensor};
 
-/// A Tensor tracked by `GradientTape` for automatic differentiation.
+/// A Tensor tracked by `GradientTape` for first- and higher-order automatic differentiation.
 #[derive(Debug, Clone)]
 pub struct TrackedTensor {
     id: TensorId,
@@ -25,6 +25,19 @@ impl TrackedTensor {
         let id = next_tensor_id();
         record_op(id, op);
         Self { id, data }
+    }
+
+    /// Construct output `TrackedTensor` whose `BackwardOp` references `self` (the output node itself)
+    /// so higher-order outer tapes can differentiate through saved outputs like `exp(x)`, `tanh(x)`, `sigmoid(x)`.
+    pub(crate) fn from_op_with_self<F>(data: Tensor, make_op: F) -> Self
+    where
+        F: FnOnce(TrackedTensor) -> BackwardOp,
+    {
+        let id = next_tensor_id();
+        let out = Self { id, data };
+        let op = make_op(out.clone());
+        record_op(id, op);
+        out
     }
 
     pub(crate) fn from_var(id: TensorId, data: Tensor) -> Self {
@@ -66,6 +79,11 @@ impl TrackedTensor {
         self.data.numel()
     }
 
+    #[inline]
+    pub fn dtype(&self) -> DType {
+        self.data.dtype()
+    }
+
     pub fn to_vec(&self) -> Result<Vec<f32>> {
         self.data.to_vec()
     }
@@ -74,9 +92,34 @@ impl TrackedTensor {
         self.data.to_scalar()
     }
 
-    /// Detach from the computational graph (like `tf.stop_gradient`).
+    /// Detach from the computational graph (`tf.stop_gradient`).
     pub fn stop_gradient(&self) -> Self {
         Self::constant(self.data.clone())
+    }
+
+    /// Cast to another `DType` (`tf.cast`).
+    pub fn cast(&self, target: DType) -> Self {
+        Self::constant(self.data.cast(target))
+    }
+
+    /// Fancy slicing (`tf.strided_slice`).
+    pub fn slice(&self, specs: &[SliceArg]) -> Result<Self> {
+        Ok(Self::constant(self.data.slice(specs)?))
+    }
+
+    /// Boolean masking (`tf.boolean_mask`).
+    pub fn boolean_mask(&self, mask: &Tensor) -> Result<Self> {
+        Ok(Self::constant(self.data.boolean_mask(mask)?))
+    }
+
+    /// Define a custom differentiable operation with a user-supplied VJP (`@tf.custom_gradient`).
+    pub fn custom_gradient(
+        inputs: &[&TrackedTensor],
+        forward_output: Tensor,
+        vjp: CustomVjpFn,
+    ) -> Self {
+        let input_ids = inputs.iter().map(|t| t.id).collect();
+        Self::from_op(forward_output, BackwardOp::Custom { input_ids, vjp })
     }
 
     // ---- Differentiable Operations ----
@@ -112,10 +155,8 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::Mul {
-                lhs_id: self.id,
-                rhs_id: other.id,
-                lhs: self.data.clone(),
-                rhs: other.data.clone(),
+                lhs: self.clone(),
+                rhs: other.clone(),
             },
         ))
     }
@@ -125,10 +166,8 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::Div {
-                lhs_id: self.id,
-                rhs_id: other.id,
-                lhs: self.data.clone(),
-                rhs: other.data.clone(),
+                lhs: self.clone(),
+                rhs: other.clone(),
             },
         ))
     }
@@ -154,8 +193,7 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::PowScalar {
-                base_id: self.id,
-                base: self.data.clone(),
+                base: self.clone(),
                 exp,
             },
         ))
@@ -168,45 +206,37 @@ impl TrackedTensor {
 
     pub fn exp(&self) -> Result<TrackedTensor> {
         let out = self.data.exp()?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::Exp {
                 x_id: self.id,
-                out,
-            },
-        ))
+                out: out_t,
+            }
+        }))
     }
 
     pub fn log(&self) -> Result<TrackedTensor> {
         let out = self.data.log()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Log {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Log { x: self.clone() },
         ))
     }
 
     pub fn sqrt(&self) -> Result<TrackedTensor> {
         let out = self.data.sqrt()?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::Sqrt {
                 x_id: self.id,
-                out,
-            },
-        ))
+                out: out_t,
+            }
+        }))
     }
 
     pub fn square(&self) -> Result<TrackedTensor> {
         let out = self.data.square()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Square {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Square { x: self.clone() },
         ))
     }
 
@@ -214,10 +244,7 @@ impl TrackedTensor {
         let out = self.data.sin()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Sin {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Sin { x: self.clone() },
         ))
     }
 
@@ -225,43 +252,35 @@ impl TrackedTensor {
         let out = self.data.cos()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Cos {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Cos { x: self.clone() },
         ))
     }
 
     pub fn tanh(&self) -> Result<TrackedTensor> {
         let out = self.data.tanh()?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::Tanh {
                 x_id: self.id,
-                out,
-            },
-        ))
+                out: out_t,
+            }
+        }))
     }
 
     pub fn sigmoid(&self) -> Result<TrackedTensor> {
         let out = self.data.sigmoid()?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::Sigmoid {
                 x_id: self.id,
-                out,
-            },
-        ))
+                out: out_t,
+            }
+        }))
     }
 
     pub fn relu(&self) -> Result<TrackedTensor> {
         let out = self.data.relu()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Relu {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Relu { x: self.clone() },
         ))
     }
 
@@ -270,8 +289,7 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::LeakyRelu {
-                x_id: self.id,
-                x: self.data.clone(),
+                x: self.clone(),
                 alpha,
             },
         ))
@@ -281,10 +299,7 @@ impl TrackedTensor {
         let out = self.data.gelu()?;
         Ok(TrackedTensor::from_op(
             out,
-            BackwardOp::Gelu {
-                x_id: self.id,
-                x: self.data.clone(),
-            },
+            BackwardOp::Gelu { x: self.clone() },
         ))
     }
 
@@ -293,8 +308,7 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::Clamp {
-                x_id: self.id,
-                x: self.data.clone(),
+                x: self.clone(),
                 min,
                 max,
             },
@@ -306,10 +320,21 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::MatMul {
-                lhs_id: self.id,
-                rhs_id: other.id,
-                lhs: self.data.clone(),
-                rhs: other.data.clone(),
+                lhs: self.clone(),
+                rhs: other.clone(),
+            },
+        ))
+    }
+
+    /// Differentiable Einstein summation (`tf.einsum`).
+    pub fn einsum(equation: &str, operands: &[&TrackedTensor]) -> Result<TrackedTensor> {
+        let raw: Vec<&Tensor> = operands.iter().map(|t| &t.data).collect();
+        let out = Tensor::einsum(equation, &raw)?;
+        Ok(TrackedTensor::from_op(
+            out,
+            BackwardOp::Einsum {
+                equation: equation.to_string(),
+                operands: operands.iter().map(|t| (*t).clone()).collect(),
             },
         ))
     }
@@ -340,9 +365,84 @@ impl TrackedTensor {
         ))
     }
 
+    pub fn transpose_axes(&self, axis0: isize, axis1: isize) -> Result<TrackedTensor> {
+        let a0 = self.shape().normalize_axis(axis0)?;
+        let a1 = self.shape().normalize_axis(axis1)?;
+        let mut perm: Vec<usize> = (0..self.rank()).collect();
+        perm.swap(a0, a1);
+        self.permute(&perm)
+    }
+
     pub fn transpose(&self) -> Result<TrackedTensor> {
         let perm: Vec<usize> = (0..self.rank()).rev().collect();
         self.permute(&perm)
+    }
+
+    pub fn expand_dims(&self, axis: isize) -> Result<TrackedTensor> {
+        let out = self.data.expand_dims(axis)?;
+        Ok(TrackedTensor::from_op(
+            out,
+            BackwardOp::ExpandDims {
+                x_id: self.id,
+                axis,
+            },
+        ))
+    }
+
+    pub fn broadcast_to(&self, target_shape: impl Into<Shape>) -> Result<TrackedTensor> {
+        let target = target_shape.into();
+        let out = self.data.broadcast_to(target)?.contiguous()?;
+        Ok(TrackedTensor::from_op(
+            out,
+            BackwardOp::BroadcastTo {
+                x_id: self.id,
+                input_shape: self.shape().clone(),
+            },
+        ))
+    }
+
+    /// Differentiable broadcast un-reduction (used in higher-order VJPs).
+    pub fn unbroadcast_to(&self, target_shape: &Shape) -> Result<TrackedTensor> {
+        if self.shape() == target_shape {
+            return Ok(self.clone());
+        }
+        let mut current = self.clone();
+        while current.rank() > target_shape.rank() {
+            current = current.sum_axes(&[0], false)?;
+        }
+        let mut axes_to_sum = Vec::new();
+        for (i, (&cur_d, &tgt_d)) in current
+            .dims()
+            .iter()
+            .zip(target_shape.dims().iter())
+            .enumerate()
+        {
+            if tgt_d == 1 && cur_d > 1 {
+                axes_to_sum.push(i as isize);
+            }
+        }
+        if !axes_to_sum.is_empty() {
+            current = current.sum_axes(&axes_to_sum, true)?;
+        }
+        Ok(current)
+    }
+
+    pub fn where_cond(
+        cond: &Tensor,
+        x: &TrackedTensor,
+        y: &TrackedTensor,
+    ) -> Result<TrackedTensor> {
+        let out = Tensor::where_cond(cond, &x.data, &y.data)?;
+        Ok(TrackedTensor::from_op(
+            out,
+            BackwardOp::WhereCond {
+                cond: cond.clone(),
+                x_id: x.id,
+                y_id: y.id,
+                x_shape: x.shape().clone(),
+                y_shape: y.shape().clone(),
+            },
+        ))
     }
 
     pub fn sum(&self) -> Result<TrackedTensor> {
@@ -413,26 +513,24 @@ impl TrackedTensor {
 
     pub fn softmax(&self, axis: isize) -> Result<TrackedTensor> {
         let out = self.data.softmax(axis)?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::Softmax {
                 x_id: self.id,
-                out,
+                out: out_t,
                 axis,
-            },
-        ))
+            }
+        }))
     }
 
     pub fn log_softmax(&self, axis: isize) -> Result<TrackedTensor> {
         let out = self.data.log_softmax(axis)?;
-        Ok(TrackedTensor::from_op(
-            out.clone(),
+        Ok(TrackedTensor::from_op_with_self(out, |out_t| {
             BackwardOp::LogSoftmax {
                 x_id: self.id,
-                out,
+                out: out_t,
                 axis,
-            },
-        ))
+            }
+        }))
     }
 
     pub fn conv2d(
@@ -445,10 +543,8 @@ impl TrackedTensor {
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::Conv2d {
-                input_id: self.id,
-                kernel_id: kernel.id,
-                input: self.data.clone(),
-                kernel: kernel.data.clone(),
+                input: self.clone(),
+                kernel: kernel.clone(),
                 strides,
                 padding,
             },
@@ -472,7 +568,7 @@ impl TrackedTensor {
         ))
     }
 
-    /// Multiply by a non-differentiable constant mask (used for Dropout).
+    /// Multiply by a non-differentiable constant mask (used for Dropout & ReLU backward).
     pub fn apply_mask(&self, mask: Tensor) -> Result<TrackedTensor> {
         let out = self.data.mul(&mask)?;
         Ok(TrackedTensor::from_op(
@@ -533,9 +629,6 @@ impl fmt::Display for TrackedTensor {
 }
 
 /// Mutable trainable parameter tensor (mirrors `tf.Variable`).
-///
-/// Cloning a `Variable` creates a shared handle pointing to the same underlying
-/// storage and `TensorId`, just like referencing a `tf.Variable` in Python.
 #[derive(Debug, Clone)]
 pub struct Variable {
     id: TensorId,
@@ -580,9 +673,6 @@ impl Variable {
     }
 
     /// Read the current tensor value as a `TrackedTensor`.
-    ///
-    /// If `self.is_trainable()` is true, automatically registers this variable
-    /// with any active `GradientTape` on the current thread (matching TensorFlow).
     pub fn read(&self) -> TrackedTensor {
         if self.trainable {
             watch_trainable_var(self.id);
@@ -600,19 +690,16 @@ impl Variable {
         self.inner.read().unwrap().shape().clone()
     }
 
-    /// Replace the variable's value (`var.assign(new_value)`).
     pub fn assign(&self, new_value: Tensor) {
         *self.inner.write().unwrap() = new_value;
     }
 
-    /// Subtract `delta` in place (`var.assign_sub(delta)`).
+    /// Subtract `delta` in place via Copy-on-Write (`var.assign_sub(delta)`).
     pub fn assign_sub(&self, delta: &Tensor) -> Result<()> {
         let mut guard = self.inner.write().unwrap();
-        *guard = guard.sub(delta)?;
-        Ok(())
+        guard.sub_inplace(delta)
     }
 
-    /// Add `delta` in place (`var.assign_add(delta)`).
     pub fn assign_add(&self, delta: &Tensor) -> Result<()> {
         let mut guard = self.inner.write().unwrap();
         *guard = guard.add(delta)?;
