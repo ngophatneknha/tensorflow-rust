@@ -29,7 +29,7 @@ fn apply_binary(op: BinaryOp, a: f32, b: f32) -> f32 {
         BinaryOp::Max => a.max(b),
         BinaryOp::Min => a.min(b),
         BinaryOp::Eq => {
-            if (a - b).abs() <= f32::EPSILON {
+            if a == b {
                 1.0
             } else {
                 0.0

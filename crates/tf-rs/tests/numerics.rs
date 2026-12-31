@@ -286,3 +286,36 @@ fn fit_logging_and_checkpoints_work_together() -> Result<()> {
     std::fs::remove_dir(dir).unwrap();
     Ok(())
 }
+
+#[test]
+fn integer_binary_ops_preserve_precision_and_report_overflow() -> Result<()> {
+    let n = (1i64 << 53) + 1;
+    let x = Tensor::from_vec_i64(vec![n, -n], [2, 1])?;
+    let y = Tensor::from_vec_i64(vec![1, 2], [2])?;
+    assert_eq!(x.add(&y)?.to_vec_i64()?, [n + 1, n + 2, -n + 1, -n + 2]);
+    assert_eq!(x.sub(&y)?.to_vec_i64()?, [n - 1, n - 2, -n - 1, -n - 2]);
+    assert_eq!(x.mul(&y)?.to_vec_i64()?, [n, 2 * n, -n, -2 * n]);
+    assert_eq!(x.div(&y)?.to_vec_i64()?, [n, n / 2, -n, -n / 2]);
+    let lower = Tensor::from_vec_i64(vec![n - 1], [])?;
+    assert_eq!(x.gt(&lower)?.to_vec_bool()?, [true, false]);
+    assert_eq!(x.eq_tensor(&lower)?.to_vec_bool()?, [false, false]);
+    assert!(x.div(&Tensor::from_vec_i64(vec![0], [])?).is_err());
+    assert!(x.mul(&x).is_err());
+    let v = Tensor::from_vec_i32(vec![i32::MAX], [])?;
+    assert!(v.add(&v).is_err());
+    let byte = Tensor::from_vec_u8(vec![2], [])?;
+    assert!(byte.sub(&Tensor::from_vec_u8(vec![3], [])?).is_err());
+    assert_eq!(byte.pow(&byte)?.to_vec_i64()?, [4]);
+    Ok(())
+}
+
+#[test]
+fn equality_is_exact_including_infinities() -> Result<()> {
+    let x = Tensor::from_1d(&[0., f32::INFINITY, f32::NAN]);
+    let y = Tensor::from_1d(&[f32::EPSILON, f32::INFINITY, f32::NAN]);
+    assert_eq!(x.eq_tensor(&y)?.to_vec_bool()?, [false, true, false]);
+    let x = Tensor::from_vec_f64(vec![0., f64::INFINITY], [2])?;
+    let y = Tensor::from_vec_f64(vec![f64::EPSILON, f64::INFINITY], [2])?;
+    assert_eq!(x.eq_tensor(&y)?.to_vec_bool()?, [false, true]);
+    Ok(())
+}

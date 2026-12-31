@@ -855,9 +855,74 @@ impl Tensor {
 
     // ---- Elementwise Binary Operations ----
 
+    fn checked_integers(
+        values: impl Iterator<Item = Option<i64>>,
+        shape: Shape,
+        dtype: DType,
+    ) -> Result<Self> {
+        let error = || {
+            TfError::InvalidArgument(format!(
+                "integer operation overflow or invalid operand for {dtype}"
+            ))
+        };
+        let values = values.map(|v| v.ok_or_else(error));
+        match dtype {
+            DType::I64 => Self::from_vec_i64(values.collect::<Result<_>>()?, shape),
+            DType::I32 => Self::from_vec_i32(
+                values
+                    .map(|v| i32::try_from(v?).map_err(|_| error()))
+                    .collect::<Result<_>>()?,
+                shape,
+            ),
+            DType::U8 => Self::from_vec_u8(
+                values
+                    .map(|v| u8::try_from(v?).map_err(|_| error()))
+                    .collect::<Result<_>>()?,
+                shape,
+            ),
+            _ => Err(error()),
+        }
+    }
+
+    fn integer_binary(&self, op: BinaryOp, other: &Tensor, shape: Shape) -> Result<Self> {
+        let a = self.broadcast_to(shape.clone())?.to_vec_i64()?;
+        let b = other.broadcast_to(shape.clone())?.to_vec_i64()?;
+        let pairs = a.into_iter().zip(b);
+        let dtype = if self.dtype == other.dtype {
+            self.dtype
+        } else {
+            DType::I64
+        };
+        let values = match op {
+            BinaryOp::Eq => pairs.map(|(x, y)| x == y).collect(),
+            BinaryOp::Gt => pairs.map(|(x, y)| x > y).collect(),
+            BinaryOp::Lt => pairs.map(|(x, y)| x < y).collect(),
+            BinaryOp::Ge => pairs.map(|(x, y)| x >= y).collect(),
+            BinaryOp::Le => pairs.map(|(x, y)| x <= y).collect(),
+            _ => {
+                let result = pairs.map(|(x, y)| match op {
+                    BinaryOp::Add => x.checked_add(y),
+                    BinaryOp::Sub => x.checked_sub(y),
+                    BinaryOp::Mul => x.checked_mul(y),
+                    BinaryOp::Div => x.checked_div(y),
+                    BinaryOp::Pow => x.checked_pow(u32::try_from(y).ok()?),
+                    BinaryOp::Max => Some(x.max(y)),
+                    BinaryOp::Min => Some(x.min(y)),
+                    _ => unreachable!("comparisons handled above"),
+                });
+                return Self::checked_integers(result, shape, dtype);
+            }
+        };
+        Self::from_vec_bool(values, shape)
+    }
+
     fn binary_op(&self, op: BinaryOp, other: &Tensor) -> Result<Self> {
         self.ensure_same_device(other)?;
         let out_shape = self.shape.broadcast_with(&other.shape)?;
+
+        if self.dtype.is_integer() && other.dtype.is_integer() {
+            return self.integer_binary(op, other, out_shape);
+        }
 
         // Fast path: both F32
         if self.dtype == DType::F32 && other.dtype == DType::F32 {
@@ -889,7 +954,7 @@ impl Tensor {
                     BinaryOp::Max => x.max(y),
                     BinaryOp::Min => x.min(y),
                     BinaryOp::Eq => {
-                        if (x - y).abs() <= f64::EPSILON {
+                        if x == y {
                             1.0
                         } else {
                             0.0
@@ -996,6 +1061,16 @@ impl Tensor {
         self.div(&Tensor::scalar(s))
     }
     pub fn pow_scalar(&self, s: f32) -> Result<Self> {
+        if self.dtype.is_integer() && s.fract() == 0.0 {
+            let exponent = u32::try_from(s as i64).map_err(|_| {
+                TfError::InvalidArgument("integer power requires a nonnegative u32 exponent".into())
+            })?;
+            let values = self
+                .to_vec_i64()?
+                .into_iter()
+                .map(|x| x.checked_pow(exponent));
+            return Self::checked_integers(values, self.shape.clone(), self.dtype);
+        }
         self.pow(&Tensor::scalar(s))
     }
 
@@ -1019,6 +1094,19 @@ impl Tensor {
     // ---- Elementwise Unary Operations ----
 
     fn unary_op(&self, op: UnaryOp) -> Result<Self> {
+        if self.dtype.is_integer() {
+            let apply: fn(i64) -> Option<i64> = match op {
+                UnaryOp::Neg => i64::checked_neg,
+                UnaryOp::Abs => i64::checked_abs,
+                UnaryOp::Square => |x| x.checked_mul(x),
+                _ => return Ok(self.cast(DType::F32).unary_op(op)?.cast(self.dtype)),
+            };
+            return Self::checked_integers(
+                self.to_vec_i64()?.into_iter().map(apply),
+                self.shape.clone(),
+                self.dtype,
+            );
+        }
         if self.dtype == DType::F32 {
             let backend = backend_for(self.device)?;
             let storage = backend.unary_op(op, &self.view())?;

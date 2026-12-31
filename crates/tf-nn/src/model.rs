@@ -6,7 +6,9 @@ use crate::tensorboard::SummaryWriter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tf_autograd::{GradientTape, TrackedTensor, Variable};
 use tf_core::{Result, Tensor, TensorData, TfError};
 
@@ -21,6 +23,44 @@ pub struct History {
 pub struct Checkpoint {
     pub format_version: u32,
     pub variables: Vec<(String, TensorData)>,
+}
+
+// Build a complete file next to the destination so a write error cannot
+// truncate the previous checkpoint. Only remove files we created ourselves.
+fn replace_checkpoint(path: &Path, contents: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".tf-{}-{id}.tmp", std::process::id()));
+        if temp == path {
+            continue;
+        }
+        let mut file = match options.open(&temp) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            other => other?,
+        };
+        let written = file.write_all(contents).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        return result;
+    }
+}
+
+// Variable::new uses a process-local numeric ID. Such variables are matched
+// by position, whereas explicitly named weights must agree across models.
+fn generated_name(name: &str) -> bool {
+    name.strip_prefix("Variable:")
+        .is_some_and(|id| id.parse::<u64>().is_ok())
 }
 
 /// Sequential stack of layers (mirrors `tf.keras.Sequential`).
@@ -383,7 +423,14 @@ pub trait Model: Send + Sync {
     fn save_weights(&self, path: impl AsRef<Path>) -> Result<()> {
         let mut entries = Vec::new();
         for var in self.trainable_variables() {
-            entries.push((var.name().to_string(), var.value().to_tensor_data()?));
+            let data = var.value().to_tensor_data()?;
+            if data.values.iter().any(|v| !v.is_finite()) {
+                return Err(TfError::SerializationError(format!(
+                    "non-finite weight in '{}'",
+                    var.name()
+                )));
+            }
+            entries.push((var.name().to_string(), data));
         }
         let ckpt = Checkpoint {
             format_version: 1,
@@ -391,7 +438,8 @@ pub trait Model: Send + Sync {
         };
         let json = serde_json::to_string_pretty(&ckpt)
             .map_err(|e| TfError::SerializationError(e.to_string()))?;
-        fs::write(path, json).map_err(|e| TfError::SerializationError(e.to_string()))?;
+        replace_checkpoint(path.as_ref(), json.as_bytes())
+            .map_err(|e| TfError::SerializationError(e.to_string()))?;
         Ok(())
     }
 
@@ -418,15 +466,24 @@ pub trait Model: Send + Sync {
         // Validate the whole file before mutating any shared layer.
         let mut values = Vec::with_capacity(vars.len());
         for (var, (ckpt_name, td)) in vars.iter().zip(ckpt.variables.iter()) {
-            let tensor = Tensor::from_tensor_data(td)?;
-            if tensor.shape() != &var.shape() {
+            if ckpt_name != var.name() && !(generated_name(ckpt_name) && generated_name(var.name()))
+            {
+                return Err(TfError::SerializationError(format!(
+                    "name mismatch: expected '{}', found '{}'",
+                    var.name(),
+                    ckpt_name
+                )));
+            }
+            // Compare dimensions before calculating any product from file data.
+            if td.shape != var.shape().dims() {
                 return Err(TfError::SerializationError(format!(
                     "shape mismatch for '{}': model {:?} vs checkpoint {:?}",
                     ckpt_name,
                     var.shape().dims(),
-                    tensor.dims()
+                    td.shape
                 )));
             }
+            let tensor = Tensor::from_tensor_data(td)?;
             if tensor.dtype() != var.value().dtype() {
                 return Err(TfError::DTypeMismatch {
                     expected: var.value().dtype(),
