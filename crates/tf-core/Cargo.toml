@@ -10,3 +10,10 @@ description = "Core N-dimensional Tensor, Shape, Broadcasting, and extensible Co
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+pulp = "0.22.3"
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "vulkan", "metal", "dx12", "wgsl"] }
+pollster = { version = "1", optional = true }
+bytemuck = { version = "1", optional = true }
+
+[features]
+wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]

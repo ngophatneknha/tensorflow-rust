@@ -53,3 +53,7 @@ pub mod random {
 pub fn constant(tensor: Tensor) -> TrackedTensor {
     TrackedTensor::constant(tensor)
 }
+
+pub use tf_core::{flash_attention, flash_attention_backward, simd_lanes};
+#[cfg(feature = "wgpu")]
+pub use tf_core::{gpu_adapters, GpuInfo};

@@ -1194,6 +1194,16 @@ impl Tensor {
 
     /// Matrix multiplication supporting 2D `[M, K] @ [K, N]` and batched N-D `[..., M, K] @ [..., K, N]`.
     pub fn matmul(&self, other: &Tensor) -> Result<Self> {
+        self.matmul_on(other, self.device)
+    }
+
+    /// Execute a matrix product on the selected backend. Storage remains on the host.
+    pub fn matmul_on(&self, other: &Tensor, device: Device) -> Result<Self> {
+        if device.is_gpu() && (self.dtype != DType::F32 || other.dtype != DType::F32) {
+            return Err(TfError::InvalidArgument(
+                "WGPU matmul requires f32 operands".into(),
+            ));
+        }
         self.ensure_same_device(other)?;
         if self.rank() < 2 || other.rank() < 2 {
             return Err(TfError::MatMulError {
@@ -1223,7 +1233,7 @@ impl Tensor {
 
         let a_f32 = self.cast(DType::F32);
         let b_f32 = other.cast(DType::F32);
-        let backend = backend_for(self.device)?;
+        let backend = backend_for(device)?;
         let storage = backend.matmul(&a_f32.view(), &b_f32.view(), &out_shape)?;
         Ok(Self::from_storage(storage, out_shape, DType::F32, self.device).cast(self.dtype))
     }

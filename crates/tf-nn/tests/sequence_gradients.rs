@@ -160,7 +160,7 @@ fn batch_norm_gradients_for_channels_and_affine_parameters() -> Result<()> {
 
 #[test]
 fn tied_causal_decoder() -> Result<()> {
-    let model = DecoderOnlyTransformer::new(DecoderConfig {
+    let mut model = DecoderOnlyTransformer::new(DecoderConfig {
         vocab_size: 5,
         width: 4,
         heads: 2,
@@ -171,5 +171,26 @@ fn tied_causal_decoder() -> Result<()> {
     let ids = Tensor::from_vec_i64(vec![0, 2, 0, 3], [1, 4])?;
     check("decoder", model.trainable_variables(), vec![], |_| {
         model.logits(&ids)
+    })?;
+    model.set_acceleration(Some(tf_core::Device::Cpu))?;
+    check("flash decoder", model.trainable_variables(), vec![], |_| {
+        model.logits(&ids)
     })
+}
+
+#[test]
+fn flash_attention_gradients_with_rectangular_queries() -> Result<()> {
+    for causal in [false, true] {
+        check(
+            if causal { "flash causal" } else { "flash full" },
+            vec![],
+            vec![
+                sample([1, 2, 3, 3]),
+                sample([1, 2, 5, 3]),
+                sample([1, 2, 5, 3]),
+            ],
+            |x| x[0].flash_attention(&x[1], &x[2], causal, tf_core::Device::Cpu),
+        )?;
+    }
+    Ok(())
 }

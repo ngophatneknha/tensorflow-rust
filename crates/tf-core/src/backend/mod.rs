@@ -1,4 +1,7 @@
 pub mod cpu;
+pub(crate) mod gemm;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
 
 use crate::allocator::PooledF32;
 use crate::device::Device;
@@ -413,6 +416,9 @@ static CPU_BACKEND: OnceLock<cpu::CpuBackend> = OnceLock::new();
 pub fn backend_for(device: Device) -> Result<&'static dyn Backend> {
     match device {
         Device::Cpu => Ok(CPU_BACKEND.get_or_init(cpu::CpuBackend::new)),
+        #[cfg(feature = "wgpu")]
+        Device::Gpu(i) => Ok(gpu::get(i)?),
+        #[cfg(not(feature = "wgpu"))]
         other => Err(TfError::UnsupportedDevice(other)),
     }
 }
