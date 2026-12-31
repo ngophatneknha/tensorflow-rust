@@ -99,6 +99,16 @@ print("Predictions:", model.predict(X).to_list())
 
 ---
 
-## Roadmap
+## Documentation & Developer Guides
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete technical architecture and multi-phase roadmap (GPU/wgpu/CUDA backends, multi-DType storage, `tf.function` tracing & kernel fusion, SavedModel/ONNX export, and distributed training).
+Bộ tài liệu chi tiết dành cho việc tự đọc hiểu codebase và phát triển tiếp các Milestone sau:
+
+| Tài liệu | Nội dung |
+|---|---|
+| [docs/README.md](docs/README.md) | Mục lục tổng hợp toàn bộ tài liệu kỹ thuật |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Bản đồ 12 phân hệ TensorFlow, phân tích gap & lộ trình 5 Milestone |
+| [docs/01-codebase-guide.md](docs/01-codebase-guide.md) | Giải phẫu chi tiết 6 crates, strided views, COW, `BFCAllocator`, higher-order `GradientTape` & luồng training |
+| [docs/02-how-to-extend.md](docs/02-how-to-extend.md) | Cẩm nang từng bước: thêm Op mới (5 tầng + gradient check), thêm Layer, viết GPU Backend, expose PyO3 |
+| [docs/03-milestone-guides.md](docs/03-milestone-guides.md) | Bản thiết kế kỹ thuật (RFC) cho **Milestone 3, 4 & 5** (Functional API, Transformer, `tf.data` prefetch, TensorBoard `.tfevents`, `wgpu` GPU, `@tf.function` + Fusion, Safetensors/ONNX, Quantization, Distributed) |
+| [docs/04-api-reference.md](docs/04-api-reference.md) | Bảng tra cứu đầy đủ API Rust (`tf_rs`) & Python (`tensorflow_rs`) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Quy trình cài đặt, build/test Rust & Python (`maturin`), quy ước code & commit |
