@@ -95,6 +95,25 @@ Use `cargo doc --locked --no-deps --open -p tf-ml` for the tabular API.
 The included [Iris data](https://doi.org/10.24432/C56C76) is by R. A. Fisher
 and distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+## Train a sequence model on CPU
+
+```sh
+cargo run --release --locked -p tf-rs --bin tf-sequence -- --model transformer --save mean.json
+cargo run --release --locked -p tf-rs --bin tf-sequence -- --model transformer --load mean.json --values 0.2,0.5,-0.1,0.4
+```
+
+The first command learns the arithmetic mean of four numbers from synthetic
+examples, selects an epoch on validation data and reports test MSE. The second
+uses the saved weights. Choose a new path for each training run. Other models
+are `lstm`, `gru`, `attention` and `encoder`. Native CI also provides a
+`tf-sequence` archive with the executable and the [Vietnamese guide](docs/10-sequences.md).
+
+The Rust API accepts batch-first float32 embeddings. It supports stateful
+chunking via explicit recurrent states, boolean visibility masks, causal
+self-attention, encoder memory reuse and trainable encoder-decoder stacks.
+The executable is a numerical demonstration. It ships without a tokenizer
+or pretrained language weights.
+
 ## Try the residual CNN
 
 Run this command from the repository root.
@@ -180,7 +199,8 @@ run both CNN examples.
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |
-| Training | SGD, Adam, RMSprop, bounded prefetch, TensorBoard scalar events | Input tensors and shuffled indices stay in memory. Checkpoints contain JSON weights in float32, without the optimizer or model topology. |
+| Sequences | LSTM, reset-after GRU, multi-head attention, Transformer encoder and encoder-decoder | Rust API, dense f32 inputs, quadratic attention memory. |
+| Training | SGD, Adam, AdamW, RMSprop, warmup and cosine decay, validation early stopping, bounded prefetch, TensorBoard | JSON checkpoints save model weights and BatchNorm moving statistics. Recreate the same architecture and optimizer separately. |
 | Graphs | Rust DAG executor, constant folding and reachability pruning | No automatic tracing, GPU backend, SavedModel import or TensorFlow checkpoint interchange. |
 
 This is a subset of the TensorFlow-style API. Public interfaces and file formats may change before 1.0.

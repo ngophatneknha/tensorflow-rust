@@ -24,6 +24,12 @@
 
 ### Training and differentiation
 
+- Train LSTM, reset-after GRU, masked multi-head attention and pre-norm
+  Transformers on batch-first Rust tensors. Add the offline `tf-sequence` demo.
+- Add channel-last BatchNorm, residual convolution blocks, global average
+  pooling, AdamW, warmup and cosine decay, and early stopping that restores
+  the best model state. Save running statistics alongside trainable parameters.
+
 - Build graphs with shared layers, branches and several inputs and outputs in Rust
   and Python. Gradients accumulate through slices and repeated concatenation inputs.
 - Train the [residual CNN](docs/05-functional-training.md) with optional batch
