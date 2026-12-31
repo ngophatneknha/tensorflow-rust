@@ -12,3 +12,7 @@ dist/
 build/
 *.egg-info/
 .pytest_cache/
+/logs/
+/.rust-local/
+.ruff_cache/
+.coverage

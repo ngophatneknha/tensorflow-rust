@@ -1,71 +1,61 @@
-# Hướng dẫn Phát triển & Đóng góp (`CONTRIBUTING.md`)
+# Đóng góp cho tensorflow-rust
 
-Tài liệu này tóm tắt môi trường, các lệnh build/test hằng ngày và tiêu chuẩn chất lượng khi bạn tiếp tục phát triển `tensorflow-rust`.
+Bạn có thể gửi báo lỗi hoặc pull request bằng tiếng Việt hay tiếng Anh. Với lỗi tính toán, ví dụ nhỏ gồm đầu vào, phép tính, kết quả mong đợi và kết quả thực tế giúp người khác tái hiện nhanh nhất. Hãy thay dữ liệu riêng tư bằng dữ liệu tổng hợp trước khi đăng.
 
----
+## Thiết lập
 
-## 1. Yêu cầu môi trường
+Dùng Rust stable, trình liên kết phù hợp với hệ điều hành và Git. Nếu chỉ sửa phần Rust, có thể chạy các lệnh sau từ thư mục gốc mà không cần Python.
 
-* **Rust**: bản stable (`rustc >= 1.80`, khuyến nghị mới nhất qua `rustup`)
-* **Python** *(nếu làm việc với `tf-python`)*: Python >= 3.9 kèm development headers (`python3-dev` trên Ubuntu/Debian)
-* **Maturin** *(tùy chọn, để cài package Python editable hoặc build wheel)*: `pip install maturin`
-
----
-
-## 2. Các lệnh thường dùng
-
-### Kiểm tra biên dịch & chạy test Rust
-```bash
-# Kiểm tra toàn bộ crate Rust (không yêu cầu link libpython)
-cargo check --workspace --exclude tf-python
-
-# Chạy toàn bộ unit & integration tests (bao gồm numerical gradient checks)
-cargo test --workspace --exclude tf-python
-
-# Chạy 1 test cụ thể
-cargo test -p tf-rs test_higher_order_gradient_tape
-
-# Chạy các ví dụ huấn luyện (nên thêm --release khi benchmark tốc độ)
-cargo run --release -p tf-rs --example linear_regression
-cargo run --release -p tf-rs --example xor
-cargo run --release -p tf-rs --example mlp_classifier
+```sh
+cargo test --locked --workspace --exclude tf-python
+cargo test --locked -p tf-rs --test contracts
+cargo test --locked -p tf-rs --test numerics
+cargo run --locked -p tf-rs --example residual_cnn
+cargo doc --locked --workspace --exclude tf-python --no-deps
 ```
 
-### Build & chạy test Python bindings (`tf-python`)
-**Cách 1 — Nhanh (không cần `maturin`):**
-```bash
-cargo build -p tf-python --features extension-module
-cp target/debug/lib_tensorflow_rs.so crates/tf-python/python/tensorflow_rs/_tensorflow_rs.so
-PYTHONPATH=crates/tf-python/python python3 crates/tf-python/tests/test_tensorflow_rs.py
-rm -f crates/tf-python/python/tensorflow_rs/_tensorflow_rs.so
+Tài liệu Rust được tạo ở `target/doc/tf_rs/index.html`. Các [ví dụ huấn luyện](crates/tf-rs/examples) chạy được bằng `cargo run --locked -p tf-rs --example <tên>`.
+
+### Python
+
+Dùng CPython 3.9–3.13 có development headers và môi trường ảo. Trên Windows, [script PowerShell](scripts/check.ps1) hỗ trợ chạy nhanh với Rust, Clippy, rustfmt và Python có sẵn.
+
+```powershell
+.\scripts\check.ps1 -Examples
 ```
 
-**Cách 2 — Cài đặt chuẩn vào virtualenv bằng `maturin`:**
-```bash
-cd crates/tf-python
-maturin develop --release
-python3 tests/test_tensorflow_rs.py
+Để kiểm tra đúng gói người dùng sẽ cài, tạo môi trường ảo riêng với `python -m venv .venv`. Kích hoạt bằng `source .venv/bin/activate` trên Linux/macOS hoặc `.\.venv\Scripts\Activate.ps1` trên PowerShell. Từ thư mục gốc, chạy:
+
+```sh
+python -m pip install "maturin>=1.9,<2" ruff pyright
+maturin build --release --locked --manifest-path crates/tf-python/Cargo.toml -i python --out target/wheel
+python scripts/check_wheel.py target/wheel
+python -I crates/tf-python/examples/residual_cnn.py
 ```
 
-### Kiểm tra chất lượng code (Formatting & Lint)
-```bash
+Thư mục chỉ nên chứa một wheel đúng với Python đang chạy. Script kiểm tra nội dung gói, cài lại wheel vào môi trường ảo và chạy hai bộ test bằng Python ở chế độ cô lập. Nếu đổi phiên bản Python, dùng thư mục đầu ra mới. Khi sửa nhanh binding, có thể chạy `maturin develop --manifest-path crates/tf-python/Cargo.toml` từ gốc dự án.
+
+### Trước khi gửi pull request
+
+```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --exclude tf-python --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+ruff check crates/tf-python scripts/check_wheel.py
+ruff format --check crates/tf-python scripts/check_wheel.py
+pyright -p crates/tf-python
+git diff --check
 ```
 
----
+Clippy với `--workspace` cần Python. Nếu chỉ cài Rust, thêm `--exclude tf-python` trước `--all-targets` và ghi rõ phạm vi đã chạy.
 
-## 3. Quy ước & Tiêu chuẩn bắt buộc khi viết tính năng mới
+[CI](.github/workflows/ci.yml) cấu hình kiểm tra trên Linux, Windows và macOS. Chạy thủ công workflow để bật thêm đối chiếu với TensorFlow. Xem [hướng dẫn kiểm chứng](docs/06-quality.md) để chạy riêng phần này.
 
-1. **Không để cảnh báo biên dịch (`0 warnings`)**: Mọi crate phải biên dịch sạch không có warning.
-2. **Mọi Op khả vi mới PHẢI có Numerical Gradient Check**: Dùng helper `numerical_grad` trong `crates/tf-rs/tests/integration_tests.rs` với sai phân trung tâm (`eps = 1e-3`) để kiểm chứng VJP khớp sai số `<= 5e-3`.
-3. **Giữ ranh giới phụ thuộc crate sạch sẽ**:
-   * `tf-core` không bao giờ phụ thuộc vào `tf-autograd`, `tf-nn`, `tf-graph` hay `pyo3`.
-   * Giữ `tf-core` minimal-dependency để sau này dễ biên dịch ra `wasm32` / embedded.
-4. **Dọn file build tạm trước khi commit**: Không commit file `.so`, `.pyd`, `.dylib` hay file checkpoint tạm (`.gitignore` đã chặn sẵn nhưng hãy kiểm tra `git status` trước khi push).
-5. **Quy ước Commit Message (Conventional Commits)**:
-   * `feat: ...` — thêm tính năng / op / layer / backend mới
-   * `fix: ...` — sửa lỗi logic hoặc gradient
-   * `perf: ...` — tối ưu SIMD / bộ nhớ / GEMM / fusion
-   * `docs: ...` — cập nhật tài liệu
-   * `test: ...` — bổ sung test & benchmark
+## Quy ước
+
+1. Với bản sửa lỗi, thêm trường hợp tái hiện trên phiên bản cũ. Với phép toán khả vi mới, so sánh gradient với sai phân trung tâm bằng [numerical_grad](crates/tf-rs/tests/common/mod.rs). Dùng bước `1e-3` và sai số tuyệt đối tối đa `5e-3` ở điểm khả vi. Kiểm tra riêng điểm biên.
+2. Dùng đầu vào cố định hoặc `tf_core::Rng::from_seed` riêng cho mỗi phép kiểm tra số học. Khi dùng bộ sinh chung trong bài kiểm thử khởi tạo layer, đảm bảo các test song song không thay đổi seed của nhau.
+3. Giữ `tf-core` độc lập với autograd, mô hình, đồ thị và Python. Kiểm tra kiểu dữ liệu, shape, trục âm và các trường hợp lỗi qua API công khai.
+4. Khi sửa Python, cập nhật chữ ký trong [tệp stub](crates/tf-python/python/tensorflow_rs/_tensorflow_rs.pyi) và ví dụ tương ứng. Nếu thay đổi hành vi, mô tả cách chuyển đổi trong pull request.
+5. Giữ bản build, log, checkpoint và dữ liệu thử ngoài Git. Kiểm tra `git status --short` trước khi commit. Dùng Conventional Commits với các tiền tố như `fix:`, `feat:`, `test:`, `docs:` hoặc `perf:`.
+
+Xem [cách mở rộng mã nguồn](docs/02-how-to-extend.md) để tìm vị trí thêm phép toán hay lớp mới.

@@ -142,6 +142,11 @@ impl Graph {
             if matches!(op, OpKind::Placeholder { .. } | OpKind::Const(_)) {
                 continue;
             }
+            if let Some(id) = inputs.iter().find(|id| id.0 >= idx) {
+                return Err(TfError::GraphError(format!(
+                    "Invalid input {id:?} for node {idx}"
+                )));
+            }
             let all_const = inputs
                 .iter()
                 .all(|in_id| matches!(self.nodes[in_id.0].op, OpKind::Const(_)));
@@ -169,9 +174,9 @@ impl Graph {
         let mut visited = HashSet::new();
         let mut stack: Vec<NodeId> = targets.to_vec();
         while let Some(id) = stack.pop() {
-            if visited.insert(id) {
-                for &inp in &self.nodes[id.0].inputs {
-                    stack.push(inp);
+            if let Some(node) = self.nodes.get(id.0) {
+                if visited.insert(id) {
+                    stack.extend(node.inputs.iter().copied());
                 }
             }
         }
@@ -180,11 +185,7 @@ impl Graph {
 
     /// Execute the graph to compute `targets`, feeding placeholder values from `feeds`.
     /// Automatically skips dead nodes unreachable from `targets`.
-    pub fn run(
-        &self,
-        targets: &[NodeId],
-        feeds: &HashMap<&str, Tensor>,
-    ) -> Result<Vec<Tensor>> {
+    pub fn run(&self, targets: &[NodeId], feeds: &HashMap<&str, Tensor>) -> Result<Vec<Tensor>> {
         let live = self.reachable_from(targets);
         let mut env: HashMap<NodeId, Tensor> = HashMap::with_capacity(live.len());
 

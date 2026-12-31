@@ -50,6 +50,17 @@ impl Shape {
         Ok(norm as usize)
     }
 
+    /// Canonical axes shared by reductions and their adjoints.
+    pub fn normalize_axes(&self, axes: &[isize]) -> Result<Vec<usize>> {
+        let mut normalized = axes
+            .iter()
+            .map(|&axis| self.normalize_axis(axis))
+            .collect::<Result<Vec<_>>>()?;
+        normalized.sort_unstable();
+        normalized.dedup();
+        Ok(normalized)
+    }
+
     /// Compute C-contiguous (row-major) strides for this shape.
     pub fn contiguous_strides(&self) -> Vec<usize> {
         let rank = self.dims.len();
@@ -105,18 +116,19 @@ impl Shape {
                 });
             } else {
                 let du = d as usize;
-                known_product = known_product.checked_mul(du).ok_or_else(|| {
-                    TfError::InvalidReshape {
-                        numel: total,
-                        target: target.to_vec(),
-                    }
-                })?;
+                known_product =
+                    known_product
+                        .checked_mul(du)
+                        .ok_or_else(|| TfError::InvalidReshape {
+                            numel: total,
+                            target: target.to_vec(),
+                        })?;
                 out.push(du);
             }
         }
 
         if let Some(idx) = infer_idx {
-            if known_product == 0 || total % known_product != 0 {
+            if total.checked_rem(known_product) != Some(0) {
                 return Err(TfError::InvalidReshape {
                     numel: total,
                     target: target.to_vec(),

@@ -104,7 +104,23 @@ impl TrackedTensor {
 
     /// Fancy slicing (`tf.strided_slice`).
     pub fn slice(&self, specs: &[SliceArg]) -> Result<Self> {
-        Ok(Self::constant(self.data.slice(specs)?))
+        Ok(Self::from_op(
+            self.data.slice(specs)?,
+            BackwardOp::Slice {
+                x_id: self.id,
+                input_shape: self.shape().clone(),
+                specs: specs.to_vec(),
+            },
+        ))
+    }
+
+    /// Concatenate along an existing axis. Repeated operands contribute once per occurrence.
+    pub fn concat(inputs: &[&Self], axis: isize) -> Result<Self> {
+        let raw: Vec<_> = inputs.iter().map(|x| x.tensor()).collect();
+        let out = Tensor::concat(&raw, axis)?;
+        let axis = out.shape().normalize_axis(axis)?;
+        let parts = inputs.iter().map(|x| (x.id, x.dims()[axis])).collect();
+        Ok(Self::from_op(out, BackwardOp::Concat { axis, parts }))
     }
 
     /// Boolean masking (`tf.boolean_mask`).
@@ -201,7 +217,10 @@ impl TrackedTensor {
 
     pub fn neg(&self) -> Result<TrackedTensor> {
         let out = self.data.neg()?;
-        Ok(TrackedTensor::from_op(out, BackwardOp::Neg { x_id: self.id }))
+        Ok(TrackedTensor::from_op(
+            out,
+            BackwardOp::Neg { x_id: self.id },
+        ))
     }
 
     pub fn exp(&self) -> Result<TrackedTensor> {
@@ -274,6 +293,13 @@ impl TrackedTensor {
                 out: out_t,
             }
         }))
+    }
+
+    pub fn softplus(&self) -> Result<Self> {
+        Ok(Self::from_op(
+            self.data.softplus()?,
+            BackwardOp::Softplus { x: self.clone() },
+        ))
     }
 
     pub fn relu(&self) -> Result<TrackedTensor> {
@@ -417,7 +443,7 @@ impl TrackedTensor {
             .zip(target_shape.dims().iter())
             .enumerate()
         {
-            if tgt_d == 1 && cur_d > 1 {
+            if tgt_d == 1 && cur_d != 1 {
                 axes_to_sum.push(i as isize);
             }
         }
@@ -461,16 +487,13 @@ impl TrackedTensor {
 
     pub fn sum_axes(&self, axes: &[isize], keep_dims: bool) -> Result<TrackedTensor> {
         let out = self.data.sum_axes(axes, keep_dims)?;
-        let norm: Result<Vec<usize>> = axes
-            .iter()
-            .map(|&ax| self.shape().normalize_axis(ax))
-            .collect();
+        let norm = self.shape().normalize_axes(axes)?;
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::Sum {
                 x_id: self.id,
                 input_shape: self.shape().clone(),
-                axes: norm?,
+                axes: norm,
                 keep_dims,
             },
         ))
@@ -493,11 +516,7 @@ impl TrackedTensor {
 
     pub fn mean_axes(&self, axes: &[isize], keep_dims: bool) -> Result<TrackedTensor> {
         let out = self.data.mean_axes(axes, keep_dims)?;
-        let norm: Result<Vec<usize>> = axes
-            .iter()
-            .map(|&ax| self.shape().normalize_axis(ax))
-            .collect();
-        let norm = norm?;
+        let norm = self.shape().normalize_axes(axes)?;
         let count: usize = norm.iter().map(|&ax| self.dims()[ax]).product();
         Ok(TrackedTensor::from_op(
             out,

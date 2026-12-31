@@ -99,7 +99,12 @@ impl Tensor {
         let shape = shape.into();
         let n = shape.numel();
         let buf = crate::allocator::PooledF32::zeros(n);
-        Self::from_storage(Storage::from_pooled_f32(buf), shape, DType::F32, Device::Cpu)
+        Self::from_storage(
+            Storage::from_pooled_f32(buf),
+            shape,
+            DType::F32,
+            Device::Cpu,
+        )
     }
 
     pub fn ones(shape: impl Into<Shape>) -> Self {
@@ -111,15 +116,20 @@ impl Tensor {
         let n = shape.numel();
         let mut buf = crate::allocator::PooledF32::zeros(n);
         buf.as_mut_slice().fill(value);
-        Self::from_storage(Storage::from_pooled_f32(buf), shape, DType::F32, Device::Cpu)
+        Self::from_storage(
+            Storage::from_pooled_f32(buf),
+            shape,
+            DType::F32,
+            Device::Cpu,
+        )
     }
 
     pub fn zeros_like(&self) -> Self {
-        Self::zeros(self.shape.clone())
+        Self::zeros(self.shape.clone()).cast(self.dtype)
     }
 
     pub fn ones_like(&self) -> Self {
-        Self::ones(self.shape.clone())
+        Self::ones(self.shape.clone()).cast(self.dtype)
     }
 
     /// Identity matrix of size `n x n`.
@@ -134,7 +144,9 @@ impl Tensor {
     /// 1-D tensor with evenly spaced values in `[start, stop)` stepping by `step`.
     pub fn arange(start: f32, stop: f32, step: f32) -> Result<Self> {
         if step == 0.0 {
-            return Err(TfError::InvalidArgument("arange step cannot be zero".into()));
+            return Err(TfError::InvalidArgument(
+                "arange step cannot be zero".into(),
+            ));
         }
         let mut vals = Vec::new();
         let mut cur = start;
@@ -433,8 +445,13 @@ impl Tensor {
         let c = self.contiguous()?;
         match c.storage.cpu_buffer()? {
             crate::backend::CpuBuffer::I64(v) => Ok(v[..c.numel()].to_vec()),
-            crate::backend::CpuBuffer::I32(v) => Ok(v[..c.numel()].iter().map(|&x| x as i64).collect()),
-            _ => Ok(c.storage.to_f64_vec()[..c.numel()].iter().map(|&x| x as i64).collect()),
+            crate::backend::CpuBuffer::I32(v) => {
+                Ok(v[..c.numel()].iter().map(|&x| x as i64).collect())
+            }
+            _ => Ok(c.storage.to_f64_vec()[..c.numel()]
+                .iter()
+                .map(|&x| x as i64)
+                .collect()),
         }
     }
 
@@ -442,7 +459,10 @@ impl Tensor {
         let c = self.contiguous()?;
         match c.storage.cpu_buffer()? {
             crate::backend::CpuBuffer::Bool(v) => Ok(v[..c.numel()].to_vec()),
-            _ => Ok(c.storage.to_f64_vec()[..c.numel()].iter().map(|&x| x != 0.0).collect()),
+            _ => Ok(c.storage.to_f64_vec()[..c.numel()]
+                .iter()
+                .map(|&x| x != 0.0)
+                .collect()),
         }
     }
 
@@ -684,7 +704,9 @@ impl Tensor {
     /// Slice along axis 0 (e.g. selecting a mini-batch `[start..end, ...]`).
     pub fn slice_rows(&self, start: usize, end: usize) -> Result<Self> {
         if self.rank() == 0 {
-            return Err(TfError::InvalidArgument("cannot slice a scalar tensor".into()));
+            return Err(TfError::InvalidArgument(
+                "cannot slice a scalar tensor".into(),
+            ));
         }
         let n0 = self.dims()[0];
         if start > end || end > n0 {
@@ -712,31 +734,52 @@ impl Tensor {
             return Err(TfError::InvalidArgument("cannot gather from scalar".into()));
         }
         let c = self.contiguous()?;
-        let data = c.storage.cpu_slice()?;
         let n0 = c.dims()[0];
         let row_size: usize = c.dims()[1..].iter().product();
-        let mut out = Vec::with_capacity(indices.len() * row_size);
-        for &idx in indices {
-            if idx >= n0 {
-                return Err(TfError::IndexOutOfBounds { index: idx, dim: n0 });
-            }
-            out.extend_from_slice(&data[idx * row_size..(idx + 1) * row_size]);
+        if let Some(&index) = indices.iter().find(|&&i| i >= n0) {
+            return Err(TfError::IndexOutOfBounds { index, dim: n0 });
         }
         let mut out_dims = c.dims().to_vec();
         out_dims[0] = indices.len();
+        if c.dtype() != DType::F32 {
+            let offsets: Vec<_> = indices
+                .iter()
+                .flat_map(|&i| i * row_size..(i + 1) * row_size)
+                .collect();
+            return Ok(Self::from_storage(
+                c.storage.gather_indices(&offsets),
+                out_dims.into(),
+                c.dtype(),
+                c.device(),
+            ));
+        }
+        let data = c.storage.cpu_slice()?;
+        let mut out = Vec::with_capacity(indices.len() * row_size);
+        for &idx in indices {
+            out.extend_from_slice(&data[idx * row_size..(idx + 1) * row_size]);
+        }
         Self::from_vec(out, out_dims)
     }
 
     /// Concatenate tensors along `axis` (like `tf.concat`).
     pub fn concat(tensors: &[&Tensor], axis: isize) -> Result<Self> {
         if tensors.is_empty() {
-            return Err(TfError::InvalidArgument("concat requires at least one tensor".into()));
+            return Err(TfError::InvalidArgument(
+                "concat requires at least one tensor".into(),
+            ));
         }
         let first = tensors[0];
         let ax = first.shape.normalize_axis(axis)?;
         let rank = first.rank();
         let mut total_ax = 0usize;
         for t in tensors {
+            first.ensure_same_device(t)?;
+            if t.dtype() != first.dtype() {
+                return Err(TfError::DTypeMismatch {
+                    expected: first.dtype(),
+                    actual: t.dtype(),
+                });
+            }
             if t.rank() != rank {
                 return Err(TfError::ShapeMismatch {
                     expected: first.dims().to_vec(),
@@ -759,18 +802,47 @@ impl Tensor {
         let outer: usize = out_dims[..ax].iter().product();
         let inner: usize = out_dims[ax + 1..].iter().product();
 
-        let contigs: Result<Vec<Vec<f32>>> = tensors.iter().map(|t| t.to_vec()).collect();
-        let contigs = contigs?;
-        let mut out = Vec::with_capacity(out_dims.iter().product());
-
-        for o in 0..outer {
-            for (t, vec_data) in tensors.iter().zip(contigs.iter()) {
-                let chunk_len = t.dims()[ax] * inner;
-                let start = o * chunk_len;
-                out.extend_from_slice(&vec_data[start..start + chunk_len]);
-            }
+        // Copy blocks in their native representation, including I64 and half bits.
+        use crate::backend::CpuBuffer;
+        let contigs = tensors
+            .iter()
+            .map(|t| t.contiguous())
+            .collect::<Result<Vec<_>>>()?;
+        let buffers = contigs
+            .iter()
+            .map(|t| t.storage.cpu_buffer())
+            .collect::<Result<Vec<_>>>()?;
+        macro_rules! join {
+            ($variant:ident, $constructor:ident) => {{
+                let mut out = Vec::with_capacity(out_dims.iter().product());
+                for o in 0..outer {
+                    for (t, buffer) in tensors.iter().zip(&buffers) {
+                        let CpuBuffer::$variant(values) = buffer else {
+                            unreachable!("validated concat dtype")
+                        };
+                        let len = t.dims()[ax] * inner;
+                        out.extend_from_slice(&values.as_slice()[o * len..(o + 1) * len]);
+                    }
+                }
+                Storage::$constructor(out)
+            }};
         }
-        Self::from_vec(out, out_dims)
+        let storage = match first.dtype() {
+            DType::F16 => join!(F16, from_f16_bits),
+            DType::BF16 => join!(BF16, from_bf16_bits),
+            DType::F32 => join!(F32, from_vec),
+            DType::F64 => join!(F64, from_f64),
+            DType::I32 => join!(I32, from_i32),
+            DType::I64 => join!(I64, from_i64),
+            DType::U8 => join!(U8, from_u8),
+            DType::Bool => join!(Bool, from_bool),
+        };
+        Ok(Self::from_storage(
+            storage,
+            out_dims.into(),
+            first.dtype(),
+            first.device(),
+        ))
     }
 
     /// Stack tensors along a new axis (like `tf.stack`).
@@ -791,7 +863,12 @@ impl Tensor {
         if self.dtype == DType::F32 && other.dtype == DType::F32 {
             let backend = backend_for(self.device)?;
             let storage = backend.binary_op(op, &self.view(), &other.view(), &out_shape)?;
-            return Ok(Self::from_storage(storage, out_shape, DType::F32, self.device));
+            return Ok(Self::from_storage(
+                storage,
+                out_shape,
+                DType::F32,
+                self.device,
+            ));
         }
 
         // Native 64-bit precision path when either operand is F64
@@ -811,11 +888,41 @@ impl Tensor {
                     BinaryOp::Pow => x.powf(y),
                     BinaryOp::Max => x.max(y),
                     BinaryOp::Min => x.min(y),
-                    BinaryOp::Eq => if (x - y).abs() <= f64::EPSILON { 1.0 } else { 0.0 },
-                    BinaryOp::Gt => if x > y { 1.0 } else { 0.0 },
-                    BinaryOp::Lt => if x < y { 1.0 } else { 0.0 },
-                    BinaryOp::Ge => if x >= y { 1.0 } else { 0.0 },
-                    BinaryOp::Le => if x <= y { 1.0 } else { 0.0 },
+                    BinaryOp::Eq => {
+                        if (x - y).abs() <= f64::EPSILON {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinaryOp::Gt => {
+                        if x > y {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinaryOp::Lt => {
+                        if x < y {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinaryOp::Ge => {
+                        if x >= y {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    BinaryOp::Le => {
+                        if x <= y {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
                 })
                 .collect();
             return Tensor::from_vec_f64(out, out_shape);
@@ -925,8 +1032,10 @@ impl Tensor {
         let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
         let storage = backend.unary_op(op, &a_f32.view())?;
-        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
-            .cast(self.dtype))
+        Ok(
+            Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+                .cast(self.dtype),
+        )
     }
 
     pub fn neg(&self) -> Result<Self> {
@@ -956,6 +1065,10 @@ impl Tensor {
     pub fn sigmoid(&self) -> Result<Self> {
         self.unary_op(UnaryOp::Sigmoid)
     }
+    /// Stable log(1 + exp(x)) for large positive and negative inputs.
+    pub fn softplus(&self) -> Result<Self> {
+        self.unary_op(UnaryOp::Softplus)
+    }
     pub fn relu(&self) -> Result<Self> {
         self.unary_op(UnaryOp::Relu)
     }
@@ -973,16 +1086,20 @@ impl Tensor {
         let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
         let storage = backend.leaky_relu(&a_f32.view(), alpha)?;
-        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
-            .cast(self.dtype))
+        Ok(
+            Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+                .cast(self.dtype),
+        )
     }
 
     pub fn clamp(&self, min: f32, max: f32) -> Result<Self> {
         let a_f32 = self.cast(DType::F32);
         let backend = backend_for(self.device)?;
         let storage = backend.clamp(&a_f32.view(), min, max)?;
-        Ok(Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
-            .cast(self.dtype))
+        Ok(
+            Self::from_storage(storage, self.shape.clone(), DType::F32, self.device)
+                .cast(self.dtype),
+        )
     }
 
     // ---- Linear Algebra ----
@@ -1029,17 +1146,7 @@ impl Tensor {
         let rank = self.rank();
         let norm_axes: Vec<usize> = match axes {
             None => (0..rank).collect(),
-            Some(ax_list) => {
-                let mut v = Vec::with_capacity(ax_list.len());
-                for &ax in ax_list {
-                    let na = self.shape.normalize_axis(ax)?;
-                    if !v.contains(&na) {
-                        v.push(na);
-                    }
-                }
-                v.sort_unstable();
-                v
-            }
+            Some(ax_list) => self.shape.normalize_axes(ax_list)?,
         };
 
         let mut out_dims = Vec::new();
@@ -1132,7 +1239,7 @@ impl Tensor {
             .zip(target_shape.dims().iter())
             .enumerate()
         {
-            if tgt_d == 1 && cur_d > 1 {
+            if tgt_d == 1 && cur_d != 1 {
                 axes_to_sum.push(i as isize);
             }
         }
@@ -1144,17 +1251,17 @@ impl Tensor {
 
     // ---- Vision / NN Spatial Operations (NHWC like TensorFlow) ----
 
-    pub fn conv2d(
-        &self,
-        kernel: &Tensor,
-        strides: [usize; 2],
-        padding: Padding,
-    ) -> Result<Self> {
+    pub fn conv2d(&self, kernel: &Tensor, strides: [usize; 2], padding: Padding) -> Result<Self> {
         self.ensure_same_device(kernel)?;
         let backend = backend_for(self.device)?;
         let (storage, out_shape) =
             backend.conv2d_nhwc(&self.view(), &kernel.view(), strides, padding)?;
-        Ok(Self::from_storage(storage, out_shape, self.dtype, self.device))
+        Ok(Self::from_storage(
+            storage,
+            out_shape,
+            self.dtype,
+            self.device,
+        ))
     }
 
     pub fn conv2d_backward_input(

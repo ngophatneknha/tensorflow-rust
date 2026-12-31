@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use tf_autograd::{DualTensor, GradientTape, TensorId, TrackedTensor, Variable};
 use tf_core::{BFCAllocator, CpuBuffer, DType, Padding, SliceArg, Tensor, TfError};
 use tf_nn::{
-    Activation, Adam, BinaryCrossentropy, CategoricalCrossentropy, Conv2D, Dense, Dropout, Flatten,
-    LayerNorm, Loss, MaxPool2D, MeanSquaredError, Optimizer, RMSprop, Sequential,
-    SparseCategoricalCrossentropy, SGD,
+    Activation, ActivationLayer, Adam, BinaryCrossentropy, CategoricalCrossentropy, Conv2D, Dense,
+    Dropout, FitOptions, Flatten, FunctionalModel, Layer, LayerNorm, Loss, MaxPool2D,
+    MeanSquaredError, Model, Optimizer, RMSprop, Sequential, SparseCategoricalCrossentropy,
+    SymbolicNode, SGD,
 };
 
 fn to_py_err(e: TfError) -> PyErr {
@@ -47,35 +48,35 @@ fn parse_activation(name: Option<&str>) -> PyResult<Activation> {
 fn try_extract_from_buffer(obj: &Bound<'_, PyAny>) -> Option<PyResult<Tensor>> {
     let py = obj.py();
     if let Ok(buf) = PyBuffer::<f32>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<f64>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_f64(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<i64>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_i64(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<i32>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         return Some(
             buf.to_vec(py)
                 .and_then(|v| Tensor::from_vec_i32(v, shape).map_err(to_py_err)),
         );
     }
     if let Ok(buf) = PyBuffer::<u8>::get(obj) {
-        let shape: Vec<usize> = buf.shape().iter().map(|&d| d as usize).collect();
+        let shape: Vec<usize> = buf.shape().to_vec();
         let is_bool = buf.format().to_bytes() == b"?";
         return Some(buf.to_vec(py).and_then(|v| {
             if is_bool {
@@ -311,18 +312,33 @@ fn tensor_raw_bytes<'py>(py: Python<'py>, t: &Tensor) -> PyResult<Bound<'py, PyB
             Ok(PyBytes::new(py, bytes))
         }
         DType::I32 => {
-            let v: Vec<i32> = c.to_vec_i64().map_err(to_py_err)?.into_iter().map(|x| x as i32).collect();
+            let v: Vec<i32> = c
+                .to_vec_i64()
+                .map_err(to_py_err)?
+                .into_iter()
+                .map(|x| x as i32)
+                .collect();
             let bytes = unsafe {
                 std::slice::from_raw_parts(v.as_ptr() as *const u8, n * std::mem::size_of::<i32>())
             };
             Ok(PyBytes::new(py, bytes))
         }
         DType::U8 => {
-            let v: Vec<u8> = c.to_vec_i64().map_err(to_py_err)?.into_iter().map(|x| x as u8).collect();
+            let v: Vec<u8> = c
+                .to_vec_i64()
+                .map_err(to_py_err)?
+                .into_iter()
+                .map(|x| x as u8)
+                .collect();
             Ok(PyBytes::new(py, &v))
         }
         DType::Bool => {
-            let v: Vec<u8> = c.to_vec_bool().map_err(to_py_err)?.into_iter().map(|b| b as u8).collect();
+            let v: Vec<u8> = c
+                .to_vec_bool()
+                .map_err(to_py_err)?
+                .into_iter()
+                .map(|b| b as u8)
+                .collect();
             Ok(PyBytes::new(py, &v))
         }
         DType::F16 | DType::BF16 => {
@@ -402,9 +418,9 @@ impl PyTensor {
 
     /// Export as a NumPy `ndarray` via raw buffer (requires `numpy` installed in Python).
     fn numpy(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let np = py
-            .import("numpy")
-            .map_err(|_| PyImportError::new_err("numpy is not installed; use .to_list() or .to_bytes()"))?;
+        let np = py.import("numpy").map_err(|_| {
+            PyImportError::new_err("numpy is not installed; use .to_list() or .to_bytes()")
+        })?;
         let raw = tensor_raw_bytes(py, self.inner.tensor())?;
         let np_dtype = match self.inner.dtype() {
             DType::F32 | DType::F16 | DType::BF16 => "float32",
@@ -439,23 +455,9 @@ impl PyTensor {
     fn matmul(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         let rhs = coerce_tracked(other)?;
         let lhs = self.inner.clone();
-        // Only release GIL when no thread-local tape is needed or wait — note GradientTape
-        // uses thread_local!, so keep recording on calling thread if a tape is active;
-        // raw heavy tensor matmul runs cleanly in Rust.
-        let out = py
-            .allow_threads(|| lhs.tensor().matmul(rhs.tensor()))
-            .map_err(to_py_err)?;
-        // Record on tape on the Python thread if any tape is watching
-        let tracked = if lhs.tensor().dtype() == DType::F32 && rhs.tensor().dtype() == DType::F32 {
-            // Re-use already computed result if no tape? Actually `lhs.matmul(&rhs)` is cheap when small;
-            // to keep tape recording 100% consistent without double compute, we only use allow_threads
-            // for pure tensor compute when shapes are large and record via custom/direct path.
-            let _ = out;
-            lhs.matmul(&rhs).map_err(to_py_err)?
-        } else {
-            TrackedTensor::constant(out)
-        };
-        Ok(Self { inner: tracked })
+        // allow_threads releases the GIL on this thread, preserving thread-local tapes.
+        let inner = py.allow_threads(|| lhs.matmul(&rhs)).map_err(to_py_err)?;
+        Ok(Self { inner })
     }
 
     fn relu(&self) -> PyResult<Self> {
@@ -510,6 +512,10 @@ impl PyTensor {
     #[pyo3(signature = (axis = None, keepdims = false))]
     fn sum(&self, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
         let out = match axis {
+            None if keepdims => {
+                let axes: Vec<_> = (0..self.inner.rank() as isize).collect();
+                self.inner.sum_axes(&axes, true).map_err(to_py_err)?
+            }
             None => self.inner.sum().map_err(to_py_err)?,
             Some(ax) => self.inner.sum_axes(&[ax], keepdims).map_err(to_py_err)?,
         };
@@ -519,6 +525,10 @@ impl PyTensor {
     #[pyo3(signature = (axis = None, keepdims = false))]
     fn mean(&self, axis: Option<isize>, keepdims: bool) -> PyResult<Self> {
         let out = match axis {
+            None if keepdims => {
+                let axes: Vec<_> = (0..self.inner.rank() as isize).collect();
+                self.inner.mean_axes(&axes, true).map_err(to_py_err)?
+            }
             None => self.inner.mean().map_err(to_py_err)?,
             Some(ax) => self.inner.mean_axes(&[ax], keepdims).map_err(to_py_err)?,
         };
@@ -874,7 +884,9 @@ impl PyGradientTape {
             tape.watch_variable(&v.inner);
             return Ok(());
         }
-        Err(PyValueError::new_err("watch() expects a Tensor or Variable"))
+        Err(PyValueError::new_err(
+            "watch() expects a Tensor or Variable",
+        ))
     }
 
     /// Compute differentiable gradients (preserving outer tape tracking for higher-order AD).
@@ -884,9 +896,10 @@ impl PyGradientTape {
         target: &PyTensor,
         sources: &Bound<'_, PyAny>,
     ) -> PyResult<PyObject> {
-        let tape = self.tape.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err("GradientTape was never entered via `with`")
-        })?;
+        let tape = self
+            .tape
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("GradientTape was never entered via `with`"))?;
         if let Ok(list) = sources.downcast::<PyList>() {
             let mut ids = Vec::with_capacity(list.len());
             for item in list.iter() {
@@ -913,17 +926,22 @@ impl PyGradientTape {
 
     /// Compute full Jacobian `[...target.shape, ...source.shape]`.
     fn jacobian(&self, target: &PyTensor, source: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-        let tape = self.tape.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err("GradientTape was never entered via `with`")
-        })?;
+        let tape = self
+            .tape
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("GradientTape was never entered via `with`"))?;
         let src_tracked = if let Ok(t) = source.extract::<PyRef<'_, PyTensor>>() {
             t.inner.clone()
         } else if let Ok(v) = source.extract::<PyRef<'_, PyVariable>>() {
             v.inner.read()
         } else {
-            return Err(PyValueError::new_err("jacobian source must be Tensor or Variable"));
+            return Err(PyValueError::new_err(
+                "jacobian source must be Tensor or Variable",
+            ));
         };
-        let jac = tape.jacobian(&target.inner, &src_tracked).map_err(to_py_err)?;
+        let jac = tape
+            .jacobian(&target.inner, &src_tracked)
+            .map_err(to_py_err)?;
         Ok(PyTensor {
             inner: TrackedTensor::constant(jac),
         })
@@ -999,6 +1017,40 @@ impl PyDualTensor {
     }
 }
 
+fn training_components(
+    loss: &str,
+    optimizer: &str,
+    learning_rate: f32,
+) -> PyResult<(Box<dyn Loss>, Box<dyn Optimizer>)> {
+    if !learning_rate.is_finite() || learning_rate < 0.0 {
+        return Err(PyValueError::new_err(
+            "learning_rate must be finite and nonnegative",
+        ));
+    }
+    let loss_box: Box<dyn Loss> = match loss.to_lowercase().as_str() {
+        "mse" | "mean_squared_error" => Box::new(MeanSquaredError),
+        "bce" | "binary_crossentropy" => Box::new(BinaryCrossentropy::new(false)),
+        "bce_logits" => Box::new(BinaryCrossentropy::new(true)),
+        "categorical_crossentropy" => Box::new(CategoricalCrossentropy::new(true)),
+        "sparse_categorical_crossentropy" => Box::new(SparseCategoricalCrossentropy::new(true)),
+        other => return Err(PyValueError::new_err(format!("Unknown loss '{other}'"))),
+    };
+    let opt_box: Box<dyn Optimizer> = match optimizer.to_lowercase().as_str() {
+        "sgd" => Box::new(SGD::new(learning_rate)),
+        "adam" => Box::new(Adam::new(learning_rate)),
+        "rmsprop" => Box::new(RMSprop::new(learning_rate)),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "Unknown optimizer '{other}'"
+            )));
+        }
+    };
+    Ok((loss_box, opt_box))
+}
+
+mod functional;
+use functional::{PyFunctional, PySharedLayer, PySymbolic};
+
 /// Keras-style Sequential model exposed to Python (`tf.keras.Sequential`) with GIL release on `fit` & `predict`.
 #[pyclass(name = "Sequential")]
 pub struct PySequential {
@@ -1021,6 +1073,9 @@ impl PySequential {
         out_features: usize,
         activation: Option<&str>,
     ) -> PyResult<()> {
+        if in_features == 0 || out_features == 0 {
+            return Err(PyValueError::new_err("Dense dimensions must be positive"));
+        }
         let act = parse_activation(activation)?;
         self.inner
             .lock()
@@ -1039,6 +1094,20 @@ impl PySequential {
         padding: &str,
         activation: Option<&str>,
     ) -> PyResult<()> {
+        if [
+            in_channels,
+            out_channels,
+            kernel_size.0,
+            kernel_size.1,
+            strides.0,
+            strides.1,
+        ]
+        .contains(&0)
+        {
+            return Err(PyValueError::new_err(
+                "Conv2D channels, kernel dimensions and strides must be positive",
+            ));
+        }
         let pad = parse_padding(padding)?;
         let act = parse_activation(activation)?;
         self.inner.lock().unwrap().add(Conv2D::new(
@@ -1059,6 +1128,11 @@ impl PySequential {
         strides: (usize, usize),
         padding: &str,
     ) -> PyResult<()> {
+        if [pool_size.0, pool_size.1, strides.0, strides.1].contains(&0) {
+            return Err(PyValueError::new_err(
+                "pool dimensions and strides must be positive",
+            ));
+        }
         let pad = parse_padding(padding)?;
         self.inner.lock().unwrap().add(MaxPool2D::new(
             [pool_size.0, pool_size.1],
@@ -1068,20 +1142,48 @@ impl PySequential {
         Ok(())
     }
 
+    fn add_activation(&self, activation: &str) -> PyResult<()> {
+        let act = parse_activation(Some(activation))?;
+        self.inner.lock().unwrap().add(ActivationLayer::new(act));
+        Ok(())
+    }
+
+    fn take_layer(&self) -> PyResult<PySharedLayer> {
+        let layer = self
+            .inner
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| PyValueError::new_err("empty layer spec"))?;
+        Ok(PySharedLayer {
+            layer: Arc::from(layer),
+        })
+    }
+
     fn add_flatten(&self) {
         self.inner.lock().unwrap().add(Flatten::new());
     }
 
-    fn add_dropout(&self, rate: f32) {
+    fn add_dropout(&self, rate: f32) -> PyResult<()> {
+        if !(0.0..1.0).contains(&rate) {
+            return Err(PyValueError::new_err("dropout rate must be in [0, 1)"));
+        }
         self.inner.lock().unwrap().add(Dropout::new(rate));
+        Ok(())
     }
 
     #[pyo3(signature = (features, epsilon = 1e-5))]
-    fn add_layer_norm(&self, features: usize, epsilon: f32) {
+    fn add_layer_norm(&self, features: usize, epsilon: f32) -> PyResult<()> {
+        if features == 0 || !epsilon.is_finite() || epsilon <= 0.0 {
+            return Err(PyValueError::new_err(
+                "features and epsilon must be positive and finite",
+            ));
+        }
         self.inner
             .lock()
             .unwrap()
             .add(LayerNorm::new(features, epsilon));
+        Ok(())
     }
 
     fn summary(&self) -> String {
@@ -1125,7 +1227,7 @@ impl PySequential {
         })
     }
 
-    #[pyo3(signature = (x, y, loss = "mse", optimizer = "adam", learning_rate = 0.001, epochs = 10, batch_size = 32, shuffle = true, verbose = false))]
+    #[pyo3(signature = (x, y, loss = "mse", optimizer = "adam", learning_rate = 0.001, epochs = 10, batch_size = 32, shuffle = true, verbose = false, prefetch = 0, log_dir = None))]
     #[allow(clippy::too_many_arguments)]
     fn fit(
         &self,
@@ -1139,40 +1241,30 @@ impl PySequential {
         batch_size: usize,
         shuffle: bool,
         verbose: bool,
+        prefetch: usize,
+        log_dir: Option<&str>,
     ) -> PyResult<Vec<f32>> {
         let x_t = coerce_tracked(x)?.into_tensor();
         let y_t = coerce_tracked(y)?.into_tensor();
-        let loss_box: Box<dyn Loss> = match loss.to_lowercase().as_str() {
-            "mse" | "mean_squared_error" => Box::new(MeanSquaredError),
-            "bce" | "binary_crossentropy" => Box::new(BinaryCrossentropy::new(false)),
-            "bce_logits" => Box::new(BinaryCrossentropy::new(true)),
-            "categorical_crossentropy" => Box::new(CategoricalCrossentropy::new(true)),
-            "sparse_categorical_crossentropy" => Box::new(SparseCategoricalCrossentropy::new(true)),
-            other => return Err(PyValueError::new_err(format!("Unknown loss '{other}'"))),
-        };
-        let mut opt_box: Box<dyn Optimizer> = match optimizer.to_lowercase().as_str() {
-            "sgd" => Box::new(SGD::new(learning_rate)),
-            "adam" => Box::new(Adam::new(learning_rate)),
-            "rmsprop" => Box::new(RMSprop::new(learning_rate)),
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown optimizer '{other}'"
-                )));
-            }
-        };
+        let (loss_box, mut opt_box) = training_components(loss, optimizer, learning_rate)?;
         let inner = Arc::clone(&self.inner);
         // Release the Python GIL during Rust multi-threaded training loop!
         let history = py
             .allow_threads(move || {
-                inner.lock().unwrap().fit(
-                    &x_t,
-                    &y_t,
+                Model::fit(
+                    &*inner.lock().unwrap(),
+                    &[x_t],
+                    &[y_t],
                     loss_box.as_ref(),
                     opt_box.as_mut(),
-                    epochs,
-                    batch_size,
-                    shuffle,
-                    verbose,
+                    FitOptions {
+                        epochs,
+                        batch_size,
+                        shuffle,
+                        verbose,
+                        prefetch,
+                        log_dir: log_dir.map(std::path::Path::new),
+                    },
                 )
             })
             .map_err(to_py_err)?;
@@ -1276,11 +1368,10 @@ fn set_seed(seed: u64) {
 
 #[pyfunction]
 fn matmul(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyTensor> {
-    let ta = coerce_tracked(a)?;
-    let tb = coerce_tracked(b)?;
-    Ok(PyTensor {
-        inner: ta.matmul(&tb).map_err(to_py_err)?,
-    })
+    PyTensor {
+        inner: coerce_tracked(a)?,
+    }
+    .matmul(a.py(), b)
 }
 
 #[pyfunction]
@@ -1353,6 +1444,9 @@ fn _tensorflow_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGradientTape>()?;
     m.add_class::<PyDualTensor>()?;
     m.add_class::<PySequential>()?;
+    m.add_class::<PySymbolic>()?;
+    m.add_class::<PyFunctional>()?;
+    m.add_function(wrap_pyfunction!(functional::concat, m)?)?;
     m.add_function(wrap_pyfunction!(constant, m)?)?;
     m.add_function(wrap_pyfunction!(cast, m)?)?;
     m.add_function(wrap_pyfunction!(zeros, m)?)?;

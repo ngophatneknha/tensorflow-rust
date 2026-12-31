@@ -3,7 +3,8 @@ name = "tf-nn"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Keras-like Neural Network API (layers, losses, optimizers, Sequential model) for tensorflow-rust"
+repository.workspace = true
+description = "Neural network layers, optimizers, sequential and functional models for tensorflow-rust"
 
 [dependencies]
 serde.workspace = true

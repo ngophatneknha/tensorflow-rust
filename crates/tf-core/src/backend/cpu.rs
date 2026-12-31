@@ -28,11 +28,41 @@ fn apply_binary(op: BinaryOp, a: f32, b: f32) -> f32 {
         BinaryOp::Pow => a.powf(b),
         BinaryOp::Max => a.max(b),
         BinaryOp::Min => a.min(b),
-        BinaryOp::Eq => if (a - b).abs() <= f32::EPSILON { 1.0 } else { 0.0 },
-        BinaryOp::Gt => if a > b { 1.0 } else { 0.0 },
-        BinaryOp::Lt => if a < b { 1.0 } else { 0.0 },
-        BinaryOp::Ge => if a >= b { 1.0 } else { 0.0 },
-        BinaryOp::Le => if a <= b { 1.0 } else { 0.0 },
+        BinaryOp::Eq => {
+            if (a - b).abs() <= f32::EPSILON {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinaryOp::Gt => {
+            if a > b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinaryOp::Lt => {
+            if a < b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinaryOp::Ge => {
+            if a >= b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        BinaryOp::Le => {
+            if a <= b {
+                1.0
+            } else {
+                0.0
+            }
+        }
     }
 }
 
@@ -48,6 +78,7 @@ fn apply_unary(op: UnaryOp, x: f32) -> f32 {
         UnaryOp::Cos => x.cos(),
         UnaryOp::Tanh => x.tanh(),
         UnaryOp::Sigmoid => 1.0 / (1.0 + (-x).exp()),
+        UnaryOp::Softplus => x.max(0.0) + (-x.abs()).exp().ln_1p(),
         UnaryOp::Relu => x.max(0.0),
         UnaryOp::Square => x * x,
         UnaryOp::Recip => 1.0 / x,
@@ -95,21 +126,26 @@ fn to_contiguous_vec(view: &TensorView<'_>) -> Result<Vec<f32>> {
 }
 
 #[inline]
-fn compute_pad_and_out(in_size: usize, kernel: usize, stride: usize, padding: Padding) -> (usize, usize) {
-    match padding {
-        Padding::Valid => {
-            if in_size < kernel {
-                (0, 0)
-            } else {
-                ((in_size - kernel) / stride + 1, 0)
-            }
-        }
+fn compute_pad_and_out(
+    in_size: usize,
+    kernel: usize,
+    stride: usize,
+    padding: Padding,
+) -> Result<(usize, usize)> {
+    if in_size == 0 || kernel == 0 || stride == 0 {
+        return Err(TfError::InvalidArgument(
+            "spatial sizes, kernel sizes and strides must be positive".into(),
+        ));
+    }
+    Ok(match padding {
+        Padding::Valid if in_size < kernel => (0, 0),
+        Padding::Valid => ((in_size - kernel) / stride + 1, 0),
         Padding::Same => {
             let out_size = in_size.div_ceil(stride);
-            let pad_needed = ((out_size - 1) * stride + kernel).saturating_sub(in_size);
-            (out_size, pad_needed / 2)
+            let last_window = in_size - (out_size - 1) * stride;
+            (out_size, kernel.saturating_sub(last_window) / 2)
         }
-    }
+    })
 }
 
 /// Cache-friendly blocked matrix multiplication: `C[M, N] = A[M, K] * B[K, N]`.
@@ -355,12 +391,10 @@ impl Backend for CpuBackend {
         Ok(Storage::from_vec(out))
     }
 
-    fn matmul(
-        &self,
-        a: &TensorView<'_>,
-        b: &TensorView<'_>,
-        out_shape: &Shape,
-    ) -> Result<Storage> {
+    fn matmul(&self, a: &TensorView<'_>, b: &TensorView<'_>, out_shape: &Shape) -> Result<Storage> {
+        if out_shape.numel() == 0 {
+            return Ok(Storage::from_vec(Vec::new()));
+        }
         let a_dims = a.shape.dims();
         let b_dims = b.shape.dims();
         let a_rank = a_dims.len();
@@ -400,7 +434,7 @@ impl Backend for CpuBackend {
         let out_dims = out_shape.dims();
         let batch_dims = &out_dims[..out_dims.len() - 2];
         let batch_shape = Shape::new(batch_dims.to_vec());
-        let batch_count = batch_shape.numel().max(1);
+        let batch_count = batch_shape.numel();
 
         let a_batch_shape = Shape::new(a_dims[..a_rank - 2].to_vec());
         let b_batch_shape = Shape::new(b_dims[..b_rank - 2].to_vec());
@@ -466,11 +500,8 @@ impl Backend for CpuBackend {
         if axes.len() == in_rank {
             let val = match op {
                 ReduceOp::Sum => data.iter().copied().sum::<f32>(),
-                ReduceOp::Mean => data.iter().copied().sum::<f32>() / (in_n.max(1) as f32),
-                ReduceOp::Max => data
-                    .iter()
-                    .copied()
-                    .fold(f32::NEG_INFINITY, f32::max),
+                ReduceOp::Mean => data.iter().copied().sum::<f32>() / (in_n as f32),
+                ReduceOp::Max => data.iter().copied().fold(f32::NEG_INFINITY, f32::max),
                 ReduceOp::Min => data.iter().copied().fold(f32::INFINITY, f32::min),
             };
             return Ok(Storage::from_vec(vec![val]));
@@ -543,7 +574,7 @@ impl Backend for CpuBackend {
         }
 
         if op == ReduceOp::Mean {
-            let inv = 1.0 / (reduce_count.max(1) as f32);
+            let inv = 1.0 / (reduce_count as f32);
             for v in &mut out {
                 *v *= inv;
             }
@@ -606,6 +637,11 @@ impl Backend for CpuBackend {
         }
         let (n, h, w, c_in) = (in_d[0], in_d[1], in_d[2], in_d[3]);
         let (kh, kw, kc_in, c_out) = (k_d[0], k_d[1], k_d[2], k_d[3]);
+        if c_in == 0 || c_out == 0 {
+            return Err(TfError::InvalidArgument(
+                "conv2d channels must be positive".into(),
+            ));
+        }
         if c_in != kc_in {
             return Err(TfError::ShapeMismatch {
                 expected: vec![c_in],
@@ -613,8 +649,8 @@ impl Backend for CpuBackend {
             });
         }
         let (sh, sw) = (strides[0], strides[1]);
-        let (out_h, pad_h) = compute_pad_and_out(h, kh, sh, padding);
-        let (out_w, pad_w) = compute_pad_and_out(w, kw, sw, padding);
+        let (out_h, pad_h) = compute_pad_and_out(h, kh, sh, padding)?;
+        let (out_w, pad_w) = compute_pad_and_out(w, kw, sw, padding)?;
         if out_h == 0 || out_w == 0 {
             return Err(TfError::InvalidArgument(
                 "conv2d output spatial dimensions would be zero".into(),
@@ -635,7 +671,8 @@ impl Backend for CpuBackend {
                 let in_b = &in_vec[b * batch_in_size..(b + 1) * batch_in_size];
                 for oh in 0..out_h {
                     for ow in 0..out_w {
-                        let out_px = &mut out_b[(oh * out_w + ow) * c_out..(oh * out_w + ow + 1) * c_out];
+                        let out_px =
+                            &mut out_b[(oh * out_w + ow) * c_out..(oh * out_w + ow + 1) * c_out];
                         for fh in 0..kh {
                             let ih_signed = (oh * sh + fh) as isize - pad_h as isize;
                             if ih_signed < 0 || ih_signed >= h as isize {
@@ -652,7 +689,8 @@ impl Backend for CpuBackend {
                                 let k_base = (fh * kw + fw) * c_in * c_out;
                                 for ci in 0..c_in {
                                     let xv = in_px[ci];
-                                    let k_row = &k_vec[k_base + ci * c_out..k_base + (ci + 1) * c_out];
+                                    let k_row =
+                                        &k_vec[k_base + ci * c_out..k_base + (ci + 1) * c_out];
                                     for co in 0..c_out {
                                         out_px[co] += xv * k_row[co];
                                     }
@@ -681,8 +719,8 @@ impl Backend for CpuBackend {
         let (kh, kw, _, c_out) = (k_d[0], k_d[1], k_d[2], k_d[3]);
         let (out_h, out_w) = (g_d[1], g_d[2]);
         let (sh, sw) = (strides[0], strides[1]);
-        let (_, pad_h) = compute_pad_and_out(h, kh, sh, padding);
-        let (_, pad_w) = compute_pad_and_out(w, kw, sw, padding);
+        let (_, pad_h) = compute_pad_and_out(h, kh, sh, padding)?;
+        let (_, pad_w) = compute_pad_and_out(w, kw, sw, padding)?;
 
         let g_vec = to_contiguous_vec(grad_out)?;
         let k_vec = to_contiguous_vec(kernel)?;
@@ -711,10 +749,12 @@ impl Backend for CpuBackend {
                                     continue;
                                 }
                                 let iw = iw_signed as usize;
-                                let gin_px = &mut gin_b[(ih * w + iw) * c_in..(ih * w + iw + 1) * c_in];
+                                let gin_px =
+                                    &mut gin_b[(ih * w + iw) * c_in..(ih * w + iw + 1) * c_in];
                                 let k_base = (fh * kw + fw) * c_in * c_out;
                                 for ci in 0..c_in {
-                                    let k_row = &k_vec[k_base + ci * c_out..k_base + (ci + 1) * c_out];
+                                    let k_row =
+                                        &k_vec[k_base + ci * c_out..k_base + (ci + 1) * c_out];
                                     let mut acc = 0.0f32;
                                     for co in 0..c_out {
                                         acc += g_px[co] * k_row[co];
@@ -745,8 +785,8 @@ impl Backend for CpuBackend {
         let (kh, kw, _, c_out) = (k_d[0], k_d[1], k_d[2], k_d[3]);
         let (out_h, out_w) = (g_d[1], g_d[2]);
         let (sh, sw) = (strides[0], strides[1]);
-        let (_, pad_h) = compute_pad_and_out(h, kh, sh, padding);
-        let (_, pad_w) = compute_pad_and_out(w, kw, sw, padding);
+        let (_, pad_h) = compute_pad_and_out(h, kh, sh, padding)?;
+        let (_, pad_w) = compute_pad_and_out(w, kw, sw, padding)?;
 
         let in_vec = to_contiguous_vec(input)?;
         let g_vec = to_contiguous_vec(grad_out)?;
@@ -809,8 +849,8 @@ impl Backend for CpuBackend {
         let (n, h, w, c) = (in_d[0], in_d[1], in_d[2], in_d[3]);
         let (ph, pw) = (pool_size[0], pool_size[1]);
         let (sh, sw) = (strides[0], strides[1]);
-        let (out_h, pad_h) = compute_pad_and_out(h, ph, sh, padding);
-        let (out_w, pad_w) = compute_pad_and_out(w, pw, sw, padding);
+        let (out_h, pad_h) = compute_pad_and_out(h, ph, sh, padding)?;
+        let (out_w, pad_w) = compute_pad_and_out(w, pw, sw, padding)?;
 
         let in_vec = to_contiguous_vec(input)?;
         let out_shape = Shape::new(vec![n, out_h, out_w, c]);

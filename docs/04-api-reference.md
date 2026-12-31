@@ -1,6 +1,6 @@
 # 04 — Tài liệu Tham chiếu API (Rust `tf_rs` & Python `tensorflow_rs`)
 
-Bảng tra cứu nhanh toàn bộ API đã triển khai (Phase 1 + Milestone 2) kèm ví dụ thực tế.
+Bảng tra cứu các API chính, gồm Functional API và huấn luyện nhiều nhánh. Xem [quy ước về shape, kiểu số và gradient](06-quality.md).
 
 ---
 
@@ -38,7 +38,7 @@ Bảng tra cứu nhanh toàn bộ API đã triển khai (Phase 1 + Milestone 2) 
 | `x.conv2d(&k, [1, 1], Padding::Same)?` | qua `Conv2D` layer | Tích chập 2D NHWC (`[N,H,W,C]` × `[Kh,Kw,Cin,Cout]`) |
 | `x.max_pool2d([2, 2], [2, 2], Padding::Valid)?` | qua `MaxPool2D` layer | Max pooling 2D NHWC |
 | `x.sum()?`, `sum_axes`, `mean`, `mean_axes`, `max_axes`, `min_axes`, `argmax` | `t.sum(axis=...)`, `t.mean(axis=...)` | Các phép giảm chiều (reductions) |
-| `x.relu()`, `leaky_relu`, `sigmoid`, `tanh`, `gelu`, `softmax(-1)`, `log_softmax(-1)` | `t.relu()`, `t.sigmoid()`, `t.tanh()`, `t.gelu()`, `t.softmax()` | Hàm kích hoạt ổn định số học |
+| `x.relu()`, `leaky_relu`, `sigmoid`, `softplus`, `tanh`, `gelu`, `softmax(-1)`, `log_softmax(-1)` | `t.relu()`, `t.sigmoid()`, `t.tanh()`, `t.gelu()`, `t.softmax()` | Hàm kích hoạt ổn định số học |
 
 ### Thống kê Bộ nhớ (`BFCAllocator`)
 ```rust
@@ -171,3 +171,16 @@ let mut feeds = HashMap::new();
 feeds.insert("x", Tensor::from_1d(&[-10.0, 5.0]));
 let res = g.run(&[out], &feeds)?; // Tự động áp dụng Dead Code Elimination
 ```
+
+## 5. Functional API và huấn luyện nhiều nhánh
+
+| Rust trong `tf_rs::keras` | Python | Chức năng |
+|---|---|---|
+| `SymbolicNode::input([2])` | `tf.keras.Input(shape=(2,))` | Khai báo kích thước một mẫu |
+| `x.apply(layer)` hoặc `x.apply_shared(arc)` | `layer(x)` | Thêm một nút xử lý |
+| `x.add(&y)` | `x + y` hoặc `tf.keras.layers.Add()([x, y])` | Cộng hai nhánh cùng shape |
+| `SymbolicNode::concat(&[x, y], -1)?` | `tf.keras.layers.Concatenate()([x, y])` | Ghép đặc trưng |
+| `FunctionalModel::new(&[x], &[y])?` | `tf.keras.Model(x, y)` | Biên dịch đồ thị |
+| `Model::fit` cùng `FitOptions` | `model.fit(..., prefetch=2, log_dir="logs/run")` | Nạp trước batch và ghi loss |
+
+Với tensor thực, dùng `tf_rs::TrackedTensor::concat(&[&x, &y], -1)?` hoặc `tf.concat([x, y], axis=-1)`. Xem [hướng dẫn đầy đủ](05-functional-training.md) để biết cách dùng chung trọng số và huấn luyện nhiều đầu ra.

@@ -1,6 +1,6 @@
 # 01 — Hướng dẫn đọc hiểu toàn bộ Codebase
 
-Tài liệu này đi sâu vào từng crate, cấu trúc dữ liệu, bất biến (invariants) và luồng thực thi thực tế của `tensorflow-rust` ở phiên bản hiện tại (Phase 1 + Milestone 2).
+Tài liệu này đi sâu vào từng crate, cấu trúc dữ liệu, bất biến (invariants) và luồng thực thi thực tế của `tensorflow-rust` ở Phase 1 và Milestone 2. Xem thêm [Functional API và vòng huấn luyện mới](05-functional-training.md).
 
 ---
 

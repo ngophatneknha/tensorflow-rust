@@ -135,7 +135,10 @@ fn try_fast_binary_matmul(
     let a_unique: std::collections::HashSet<char> = a_sub.iter().copied().collect();
     let b_unique: std::collections::HashSet<char> = b_sub.iter().copied().collect();
     let out_unique: std::collections::HashSet<char> = out_sub.iter().copied().collect();
-    if a_unique.len() != a_sub.len() || b_unique.len() != b_sub.len() || out_unique.len() != out_sub.len() {
+    if a_unique.len() != a_sub.len()
+        || b_unique.len() != b_sub.len()
+        || out_unique.len() != out_sub.len()
+    {
         return Ok(None);
     }
 
@@ -269,7 +272,10 @@ fn general_einsum(
 
     let contigs: Result<Vec<Vec<f32>>> = operands.iter().map(|t| t.to_vec()).collect();
     let contigs = contigs?;
-    let op_strides: Vec<Vec<usize>> = operands.iter().map(|t| t.shape().contiguous_strides()).collect();
+    let op_strides: Vec<Vec<usize>> = operands
+        .iter()
+        .map(|t| t.shape().contiguous_strides())
+        .collect();
     let op_dims: Vec<&[usize]> = operands.iter().map(|t| t.dims()).collect();
     let op_label_pos: Vec<Vec<usize>> = spec
         .input_subs
@@ -285,7 +291,7 @@ fn general_einsum(
     let mut coords = vec![0usize; all_labels.len()];
     let out_rank = spec.output_sub.len();
 
-    for out_flat in 0..out_n {
+    for (out_flat, item) in out.iter_mut().enumerate() {
         // Unravel out_flat into coords[0..out_rank]
         let mut rem = out_flat;
         for d in (0..out_rank).rev() {
@@ -316,7 +322,7 @@ fn general_einsum(
             }
             acc += prod;
         }
-        out[out_flat] = acc;
+        *item = acc;
     }
 
     Tensor::from_vec(out, out_shape)

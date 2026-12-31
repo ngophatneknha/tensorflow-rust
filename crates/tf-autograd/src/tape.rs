@@ -145,29 +145,52 @@ impl GradientTape {
         sources: &[TensorId],
         output_grad: TrackedTensor,
     ) -> Result<Vec<Option<TrackedTensor>>> {
-        let (entries_snapshot, was_recording, persistent) = {
-            let mut st = self.state.borrow_mut();
-            if !st.persistent && st.consumed {
+        if target.shape() != output_grad.shape() {
+            return Err(TfError::ShapeMismatch {
+                expected: target.dims().to_vec(),
+                actual: output_grad.dims().to_vec(),
+            });
+        }
+        self.with_backward(|entries| Self::backward(entries, target, sources, output_grad))
+    }
+
+    /// A Jacobian is one use of the tape even though it runs multiple VJPs.
+    /// Move the entries out for the entire pass so nested tapes can still record
+    /// and a failed pass restores this tape without cloning every operation.
+    fn with_backward<T>(&self, run: impl FnOnce(&[TapeEntry]) -> Result<T>) -> Result<T> {
+        let (entries, recording) = {
+            let mut state = self.state.borrow_mut();
+            if !state.persistent && state.consumed {
                 return Err(TfError::AutogradError(
-                    "A non-persistent GradientTape can only be used to compute one set of gradients"
-                        .into(),
+                    "A non-persistent GradientTape can only be used to compute one set of gradients".into(),
                 ));
             }
-            let was_rec = st.recording;
-            st.recording = false;
-            let entries: Vec<(TensorId, BackwardOp)> = st
-                .entries
-                .iter()
-                .map(|e| (e.output_id, e.op.clone()))
-                .collect();
-            (entries, was_rec, st.persistent)
+            let recording = state.recording;
+            state.recording = false;
+            (std::mem::take(&mut state.entries), recording)
         };
+        let result = run(&entries);
+        let mut state = self.state.borrow_mut();
+        if state.persistent || result.is_err() {
+            state.recording = recording;
+            state.entries = entries;
+        } else {
+            state.consumed = true;
+        }
+        result
+    }
 
+    fn backward(
+        entries: &[TapeEntry],
+        target: &TrackedTensor,
+        sources: &[TensorId],
+        output_grad: TrackedTensor,
+    ) -> Result<Vec<Option<TrackedTensor>>> {
         let mut grads: HashMap<TensorId, TrackedTensor> = HashMap::new();
         grads.insert(target.id(), output_grad);
 
-        for (output_id, op) in entries_snapshot.into_iter().rev() {
-            let Some(grad_out) = grads.get(&output_id).cloned() else {
+        for TapeEntry { output_id, op } in entries.iter().rev() {
+            let Some(grad_out) = grads.get(output_id).cloned() else {
                 continue;
             };
             let input_grads = op.backward_tracked(&grad_out)?;
@@ -177,14 +200,6 @@ impl GradientTape {
                 } else {
                     grads.insert(in_id, g);
                 }
-            }
-        }
-
-        {
-            let mut st = self.state.borrow_mut();
-            st.consumed = true;
-            if persistent {
-                st.recording = was_recording;
             }
         }
 
@@ -235,55 +250,36 @@ impl GradientTape {
     }
 
     /// Compute raw `Tensor` gradient with respect to a single `TensorId`.
-    pub fn gradient_one(
-        &self,
-        target: &TrackedTensor,
-        source: TensorId,
-    ) -> Result<Option<Tensor>> {
+    pub fn gradient_one(&self, target: &TrackedTensor, source: TensorId) -> Result<Option<Tensor>> {
         let mut res = self.gradients(target, &[source])?;
         Ok(res.pop().flatten())
     }
 
     /// Compute the full Jacobian matrix `dy/dx` of shape `[...target_shape, ...source_shape]`
     /// (mirrors `tape.jacobian(target, source)`).
-    pub fn jacobian(
-        &self,
-        target: &TrackedTensor,
-        source: &TrackedTensor,
-    ) -> Result<Tensor> {
-        let out_n = target.numel();
-        let in_n = source.numel();
-        let mut jac_rows = Vec::with_capacity(out_n * in_n);
+    pub fn jacobian(&self, target: &TrackedTensor, source: &TrackedTensor) -> Result<Tensor> {
+        self.with_backward(|entries| {
+            let out_n = target.numel();
+            let in_n = source.numel();
+            let mut jac_rows = Vec::with_capacity(out_n * in_n);
 
-        // Temporarily allow repeated passes on this tape for Jacobian rows
-        let prev_persistent = {
-            let mut st = self.state.borrow_mut();
-            let p = st.persistent;
-            st.persistent = true;
-            p
-        };
-
-        for i in 0..out_n {
-            let mut basis = vec![0.0f32; out_n];
-            basis[i] = 1.0;
-            let seed = TrackedTensor::constant(Tensor::from_vec(basis, target.shape().clone())?);
-            let mut g = self.gradients_tracked_with_seed(target, &[source.id()], seed)?;
-            if let Some(row) = g.pop().flatten() {
-                jac_rows.extend_from_slice(&row.to_vec()?);
-            } else {
-                jac_rows.extend(std::iter::repeat_n(0.0f32, in_n));
+            for i in 0..out_n {
+                let mut basis = vec![0.0f32; out_n];
+                basis[i] = 1.0;
+                let seed =
+                    TrackedTensor::constant(Tensor::from_vec(basis, target.shape().clone())?);
+                let mut g = Self::backward(entries, target, &[source.id()], seed)?;
+                if let Some(row) = g.pop().flatten() {
+                    jac_rows.extend_from_slice(&row.to_vec()?);
+                } else {
+                    jac_rows.extend(std::iter::repeat_n(0.0f32, in_n));
+                }
             }
-        }
 
-        {
-            let mut st = self.state.borrow_mut();
-            st.persistent = prev_persistent;
-            st.consumed = true;
-        }
-
-        let mut jac_dims = target.dims().to_vec();
-        jac_dims.extend_from_slice(source.dims());
-        Tensor::from_vec(jac_rows, Shape::new(jac_dims))
+            let mut jac_dims = target.dims().to_vec();
+            jac_dims.extend_from_slice(source.dims());
+            Tensor::from_vec(jac_rows, Shape::new(jac_dims))
+        })
     }
 }
 

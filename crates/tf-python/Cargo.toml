@@ -3,7 +3,8 @@ name = "tf-python"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Python bindings (PyO3 + maturin) exposing TensorFlow-compatible API backed by Rust"
+repository.workspace = true
+description = "Python bindings for the Rust CPU tensor and autodiff library"
 
 [lib]
 name = "_tensorflow_rs"

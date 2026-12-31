@@ -158,7 +158,13 @@ impl Storage {
                 CpuBuffer::I32(v) => v[idx] as f64,
                 CpuBuffer::I64(v) => v[idx] as f64,
                 CpuBuffer::U8(v) => v[idx] as f64,
-                CpuBuffer::Bool(v) => if v[idx] { 1.0 } else { 0.0 },
+                CpuBuffer::Bool(v) => {
+                    if v[idx] {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
             },
         }
     }
@@ -203,24 +209,22 @@ impl Storage {
         match target {
             DType::F32 => Storage::from_vec(self.to_f32_vec()),
             DType::F64 => Storage::from_f64(self.to_f64_vec()),
-            DType::F16 => Storage::from_f16_bits(
-                self.to_f32_vec().into_iter().map(f32_to_f16).collect(),
-            ),
-            DType::BF16 => Storage::from_bf16_bits(
-                self.to_f32_vec().into_iter().map(f32_to_bf16).collect(),
-            ),
-            DType::I32 => Storage::from_i32(
-                self.to_f64_vec().into_iter().map(|x| x as i32).collect(),
-            ),
-            DType::I64 => Storage::from_i64(
-                self.to_f64_vec().into_iter().map(|x| x as i64).collect(),
-            ),
-            DType::U8 => Storage::from_u8(
-                self.to_f64_vec().into_iter().map(|x| x as u8).collect(),
-            ),
-            DType::Bool => Storage::from_bool(
-                self.to_f64_vec().into_iter().map(|x| x != 0.0).collect(),
-            ),
+            DType::F16 => {
+                Storage::from_f16_bits(self.to_f32_vec().into_iter().map(f32_to_f16).collect())
+            }
+            DType::BF16 => {
+                Storage::from_bf16_bits(self.to_f32_vec().into_iter().map(f32_to_bf16).collect())
+            }
+            DType::I32 => {
+                Storage::from_i32(self.to_f64_vec().into_iter().map(|x| x as i32).collect())
+            }
+            DType::I64 => {
+                Storage::from_i64(self.to_f64_vec().into_iter().map(|x| x as i64).collect())
+            }
+            DType::U8 => Storage::from_u8(self.to_f64_vec().into_iter().map(|x| x as u8).collect()),
+            DType::Bool => {
+                Storage::from_bool(self.to_f64_vec().into_iter().map(|x| x != 0.0).collect())
+            }
         }
     }
 
@@ -245,9 +249,7 @@ impl Storage {
                 CpuBuffer::I32(v) => Storage::from_i32(indices.iter().map(|&i| v[i]).collect()),
                 CpuBuffer::I64(v) => Storage::from_i64(indices.iter().map(|&i| v[i]).collect()),
                 CpuBuffer::U8(v) => Storage::from_u8(indices.iter().map(|&i| v[i]).collect()),
-                CpuBuffer::Bool(v) => {
-                    Storage::from_bool(indices.iter().map(|&i| v[i]).collect())
-                }
+                CpuBuffer::Bool(v) => Storage::from_bool(indices.iter().map(|&i| v[i]).collect()),
             },
         }
     }
@@ -301,6 +303,7 @@ pub enum UnaryOp {
     Cos,
     Tanh,
     Sigmoid,
+    Softplus,
     Relu,
     Square,
     Recip,
@@ -351,12 +354,7 @@ pub trait Backend: Send + Sync {
         out_shape: &Shape,
     ) -> Result<Storage>;
 
-    fn matmul(
-        &self,
-        a: &TensorView<'_>,
-        b: &TensorView<'_>,
-        out_shape: &Shape,
-    ) -> Result<Storage>;
+    fn matmul(&self, a: &TensorView<'_>, b: &TensorView<'_>, out_shape: &Shape) -> Result<Storage>;
 
     fn reduce(
         &self,

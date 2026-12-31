@@ -8,6 +8,8 @@ Tài liệu này là **cẩm nang thiết kế kỹ thuật (Engineering RFC)** 
 
 **Mục tiêu kiểm chứng cuối Milestone 3:** Train thành công **Mini-GPT (Character-level Transformer)** hoặc **ResNet-CNN** bằng Rust & Python, có async `tf.data` prefetch và xem được đồ thị loss trực tiếp trên **TensorBoard thật**.
 
+> **Tiến độ** — Đã chạy ví dụ CNN có kết nối tắt trên Rust và Python với prefetch từ tensor trong RAM và log scalar TensorBoard. Xem [API đã triển khai và cách tái lập](05-functional-training.md). Các đoạn mã bên dưới là bản thiết kế ban đầu.
+
 ### 1.1. Functional Model API (`crates/tf-nn/src/functional.rs`)
 `Sequential` chỉ biểu diễn được chuỗi thẳng `L1 -> L2 -> L3`. Để xây **ResNet** (`x + f(x)`), **U-Net**, **Transformer** (nhiều nhánh, nhiều input/output), ta xây dựng **Model Subclassing trait** + **Functional Graph Model**:
 
@@ -68,7 +70,7 @@ Nhờ `TrackedTensor::einsum` đã có sẵn VJP chuẩn trong Milestone 2, bạ
 
 #### D. `LSTM` & `GRU`
 * Thực hiện `LSTMCell` gồm 4 cổng gộp chung 1 phép `matmul` lớn để tăng tốc CPU:
-  `gates = x_t @ W_x + h_{t-1} @ W_h + b` (shape `[B, 4*H]`), sau đó cắt 4 phần `(i, f, g, o)` bằng slicing (lưu ý thêm `BackwardOp::Slice` scatter-add trong `tf-autograd` trước khi dùng slicing trong autograd!).
+  `gates = x_t @ W_x + h_{t-1} @ W_h + b` (shape `[B, 4*H]`), sau đó cắt 4 phần `(i, f, g, o)` bằng slicing (`BackwardOp::Slice` và `SliceScatter` đã hỗ trợ lan truyền gradient qua phép cắt).
   * $i_t = \sigma(i)$, $f_t = \sigma(f)$, $g_t = \tanh(g)$, $o_t = \sigma(o)$
   * $c_t = f_t \odot c_{t-1} + i_t \odot g_t$
   * $h_t = o_t \odot \tanh(c_t)$

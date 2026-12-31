@@ -1,14 +1,34 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "tensorflow-rs"
-version = "0.1.0"
-description = "TensorFlow reimplemented in pure Rust with Python bindings"
-requires-python = ">=3.9"
+dynamic = ["version"]
+description = "CPU tensors, automatic differentiation and small neural networks in Rust"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9,<3.14"
+keywords = ["autodiff", "tensor", "rust", "machine-learning"]
+
+[project.urls]
+Repository = "https://github.com/ngophatneknha/tensorflow-rust"
+Documentation = "https://github.com/ngophatneknha/tensorflow-rust/tree/main/docs"
+Issues = "https://github.com/ngophatneknha/tensorflow-rust/issues"
 
 [tool.maturin]
 python-source = "python"
 module-name = "tensorflow_rs._tensorflow_rs"
 features = ["extension-module"]
+exclude = ["**/__pycache__/**", "**/*.pyc", "**/*.pdb"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+
+[tool.pyright]
+include = ["python"]
+pythonVersion = "3.9"
+# PyO3 builds the implementation as a binary, with signatures in the adjacent stub.
+reportMissingModuleSource = false

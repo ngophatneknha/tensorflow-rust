@@ -1,114 +1,115 @@
-# tensorflow-rust (`tf-rs` / `tensorflow_rs`)
+# tensorflow-rust
 
-A clean-room, modular reimplementation of **TensorFlow** written from scratch in **Rust**, with native **Python bindings** (`PyO3` / `maturin`) that expose a TensorFlow/Keras-compatible API (`import tensorflow_rs as tf`).
+**Train a small neural network on CPU and follow its gradients all the way down to the Rust kernels.**
 
----
+`tf-rs` is an independent, experimental library for tensors and automatic differentiation.
+The Python package `tensorflow_rs` calls the same Rust implementation through PyO3.
+The API draws on TensorFlow and Keras. You can build and run the examples without installing TensorFlow.
 
-## Architecture Overview
+[Hướng dẫn tiếng Việt](docs/README.md) · [Residual CNN walkthrough](docs/05-functional-training.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
 
-`tensorflow-rust` is organized as a layered Cargo workspace mirroring TensorFlow's real architecture:
+## Try the residual CNN
 
-```
-tensorflow-rust/
-├── crates/
-│   ├── tf-core/        # N-D Tensor, Shape, Strides, Broadcasting, DType, Device, Backend trait + CPU Backend
-│   ├── tf-autograd/    # Dynamic Reverse-Mode Autodiff (tf.GradientTape & tf.Variable)
-│   ├── tf-nn/          # Keras-like API (Dense, Conv2D, MaxPool2D, Dropout, LayerNorm, Losses, SGD/Adam/RMSprop, Sequential)
-│   ├── tf-graph/       # Static Computational Graph IR, Constant Folding, Dead Code Elimination & Executor
-│   ├── tf-rs/          # Unified Rust facade crate (`tf_rs`) + runnable training examples
-│   └── tf-python/      # PyO3 + maturin Python extension (`import tensorflow_rs as tf`)
-├── ARCHITECTURE.md     # Deep design document & multi-phase TensorFlow parity roadmap
-└── README.md
+Start with stable Rust and a native linker. Run these commands from the repository root.
+
+```sh
+cargo run --locked -p tf-rs --example residual_cnn
+cargo test --locked --workspace --exclude tf-python
 ```
 
-### Key Features Implemented (Phase 1 + Milestone 2)
+The [Rust example](crates/tf-rs/examples/residual_cnn.rs) creates twelve 6 × 6 images,
+learns to distinguish vertical from horizontal lines, and repeats the predictions at lower
+brightness. Its 626 trainable parameters fit in a small example you can inspect in one file.
+The [Python example](crates/tf-python/examples/residual_cnn.py) builds the same network.
 
-- **Core Tensor Engine & Memory Pool (`tf-core`)**
-  - **Multi-DType Storage**: Full 8-type lattice (`F16`, `BF16`, `F32`, `F64`, `I32`, `I64`, `U8`, `Bool`) with native 64-bit precision paths, zero-dependency IEEE-754 `f16`/`bf16` conversions, and `Tensor::cast`.
-  - **`BFCAllocator` + Copy-on-Write (`Arc::make_mut`)**: Power-of-2 best-fit memory pool with runtime stats (`BFCAllocator::global().stats()`) and zero-allocation in-place ops (`relu_inplace`, `sub_inplace`, `mul_scalar_inplace`) when uniquely owned.
-  - **Fancy Slicing, Boolean Masking & `einsum`**: `SliceArg` supporting negative indices, negative steps (`::-1`), `NewAxis`, `Ellipsis`, `boolean_mask`, and general Einstein summation (`Tensor::einsum("bhqd,bhkd->bhqk", ...)` with fast batched-matmul contraction).
-  - Pure-Rust multi-threaded **CPU Backend** (`Rayon` parallelism, blocked `matmul` for 2D & batched N-D, NHWC `conv2d` and `max_pool2d` with exact analytical backward kernels) behind an extensible `Backend` trait.
-
-- **Automatic Differentiation (`tf-autograd`)**
-  - **Higher-Order `GradientTape`**: Arbitrary N-th order differentiation via nested tapes (`d²y/dx²`, `d³y/dx³`, Hessians, WGAN-GP, PINNs), plus single-use & `persistent` modes.
-  - **`custom_gradient`** (`@tf.custom_gradient` / Straight-Through Estimator), full **`jacobian`**, differentiable **`einsum`**, and **Forward-Mode AD** (`DualTensor` / `forward_jvp`).
-
-- **Keras-like High-Level API (`tf-nn` / `tf_rs::keras`)**
-  - Layers: `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `ActivationLayer`.
-  - Initializers: `GlorotUniform` (Xavier), `HeNormal`, `RandomNormal`, `RandomUniform`, `Zeros`, `Ones`.
-  - Losses: `MeanSquaredError`, `BinaryCrossentropy`, `CategoricalCrossentropy`, `SparseCategoricalCrossentropy`.
-  - Optimizers: `SGD` (with momentum & weight decay), `Adam` / `AdamW`, `RMSprop`.
-  - `Sequential` model with `summary()`, `fit()`, `predict()`, `evaluate_loss()`, `evaluate_accuracy()`, and JSON weight checkpoints (`save_weights` / `load_weights`).
-
-- **Static Computational Graph Foundation (`tf-graph`)**
-  - Static DAG IR (`Graph`, `Node`, `OpKind`) with **Constant Folding**, **Dead Code Elimination**, and topological graph execution.
-
-- **Python Bindings (`tf-python` / `tensorflow_rs`)**
-  - Native PyO3 extension with **PEP-3118 Buffer Protocol** (fast import from NumPy `ndarray`, `array.array`, `memoryview` + `.numpy()` / `.to_bytes()` export), Python fancy slicing (`t[1:3, ::-2, None]`, `t[..., -1]`, `t[t > 3.0]`), nested higher-order `GradientTape`, `tape.jacobian`, `tf.einsum`, `tf.autodiff.DualTensor`, and **GIL release (`allow_threads`)** during `fit`/`predict`.
-
----
-
-## Quickstart
-
-### 1. Run Rust Tests & Examples
-
-```bash
-# Run full workspace unit & integration tests (including numerical gradient checks)
-cargo test --workspace --exclude tf-python
-
-# Run included training examples
-cargo run -p tf-rs --example linear_regression
-cargo run -p tf-rs --example xor
-cargo run -p tf-rs --example mlp_classifier
+```text
+                  ┌── Conv 3×3 + ReLU ── Conv 3×3 ──┐
+image → Conv + ReLU                                 Add → ReLU → Flatten → Dense(2)
+                  └─────────────────────────────────┘
 ```
 
-### 2. Build & Use from Python (`tensorflow_rs`)
+Each example writes `train/loss` under `logs/`. With TensorBoard installed, run
+`tensorboard --logdir=logs` to compare the runs. The dimmed images reuse the training
+patterns. The example checks the training path and does not measure generalization.
 
-```bash
-pip install maturin
-cd crates/tf-python
-maturin develop --release
+## Python quickstart
+
+Use CPython 3.9–3.13, stable Rust and a virtual environment. The pinned PyO3 version
+limits the supported Python versions. From a checkout, create and activate a virtual environment.
+
+```sh
+python -m venv .venv
+# Linux or macOS
+source .venv/bin/activate
+# Windows PowerShell users activate with .\.venv\Scripts\Activate.ps1 instead
+python -m pip install ./crates/tf-python
+python crates/tf-python/examples/residual_cnn.py
 ```
 
-Then in Python:
+To follow a derivative through the library, start here.
+
+```python
+import tensorflow_rs as tf
+
+x = tf.Variable(3.0)
+with tf.GradientTape() as tape:
+    y = x * x + 2.0 * x + 1.0
+
+assert tape.gradient(y, x).item() == 8.0
+```
+
+For a model with a skip connection, pass the **per-sample** shape to `Input`.
+Dense layers take both the input and output widths explicitly.
 
 ```python
 import tensorflow_rs as tf
 
 tf.random.set_seed(42)
+x = tf.keras.Input(shape=(2,))
+hidden = tf.keras.layers.Dense(2, 8, activation="tanh")(x)
+branch = tf.keras.layers.Dense(8, 2)(hidden)
+model = tf.keras.Model(x, x + branch)
+model.compile(optimizer="adam", loss="mse", learning_rate=0.01)
 
-# Automatic differentiation with GradientTape
-x = tf.Variable(3.0)
-with tf.GradientTape() as tape:
-    y = x * x + 2.0 * x + 1.0
-print("dy/dx =", tape.gradient(y, x).item())  # 8.0
-
-# Train an MLP on XOR using Keras-like Sequential API
-X = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
-Y = [[0.0], [1.0], [1.0], [0.0]]
-
-model = tf.keras.Sequential([
-    tf.keras.layers.Dense(2, 8, activation="tanh"),
-    tf.keras.layers.Dense(8, 1, activation="sigmoid"),
-])
-print(model.summary())
-model.compile(optimizer="adam", loss="mse", learning_rate=0.05)
-model.fit(X, Y, epochs=400, batch_size=4)
-print("Predictions:", model.predict(X).to_list())
+samples = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+targets = [[2.0, 0.0], [0.0, 2.0], [2.0, 2.0]]
+losses = model.fit(samples, targets, epochs=20, batch_size=2, prefetch=1)
+assert model.predict(samples).shape == [3, 2]
 ```
 
----
+On Windows, [`scripts/check.ps1`](scripts/check.ps1) builds a temporary Python package
+and runs the checks without a global install. Use `.\scripts\check.ps1 -Examples` to
+run both CNN examples.
 
-## Documentation & Developer Guides
+## What works today
 
-Bộ tài liệu chi tiết dành cho việc tự đọc hiểu codebase và phát triển tiếp các Milestone sau:
+| Area | Available | Current limits |
+|---|---|---|
+| Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
+| Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
+| Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |
+| Training | SGD, Adam, RMSprop, bounded prefetch, TensorBoard scalar events | Input tensors and shuffled indices stay in memory. Checkpoints contain JSON weights in float32, without the optimizer or model topology. |
+| Graphs | Rust DAG executor, constant folding and reachability pruning | No automatic tracing, GPU backend, SavedModel import or TensorFlow checkpoint interchange. |
 
-| Tài liệu | Nội dung |
+This is a subset of the TensorFlow-style API. Public interfaces and file formats may change before 1.0.
+See the [numerical and compatibility notes](docs/06-quality.md) for validated cases.
+
+## Explore the implementation
+
+| Crate | Start here |
 |---|---|
-| [docs/README.md](docs/README.md) | Mục lục tổng hợp toàn bộ tài liệu kỹ thuật |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Bản đồ 12 phân hệ TensorFlow, phân tích gap & lộ trình 5 Milestone |
-| [docs/01-codebase-guide.md](docs/01-codebase-guide.md) | Giải phẫu chi tiết 6 crates, strided views, COW, `BFCAllocator`, higher-order `GradientTape` & luồng training |
-| [docs/02-how-to-extend.md](docs/02-how-to-extend.md) | Cẩm nang từng bước: thêm Op mới (5 tầng + gradient check), thêm Layer, viết GPU Backend, expose PyO3 |
-| [docs/03-milestone-guides.md](docs/03-milestone-guides.md) | Bản thiết kế kỹ thuật (RFC) cho **Milestone 3, 4 & 5** (Functional API, Transformer, `tf.data` prefetch, TensorBoard `.tfevents`, `wgpu` GPU, `@tf.function` + Fusion, Safetensors/ONNX, Quantization, Distributed) |
-| [docs/04-api-reference.md](docs/04-api-reference.md) | Bảng tra cứu đầy đủ API Rust (`tf_rs`) & Python (`tensorflow_rs`) |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Quy trình cài đặt, build/test Rust & Python (`maturin`), quy ước code & commit |
+| [tf-core](crates/tf-core/src/tensor.rs) | Follow a tensor operation into the [CPU backend](crates/tf-core/src/backend/cpu.rs). |
+| [tf-autograd](crates/tf-autograd/src/tape.rs) | Inspect how a tape records and applies [derivative rules](crates/tf-autograd/src/op.rs). |
+| [tf-nn](crates/tf-nn/src/functional.rs) | Compile a functional graph and step through [training](crates/tf-nn/src/model.rs). |
+| [tf-graph](crates/tf-graph/src/lib.rs) | Compare a static graph with eager execution. |
+| [tf-rs](crates/tf-rs/src/lib.rs) | Use the Rust facade, [examples](crates/tf-rs/examples) and [integration tests](crates/tf-rs/tests). |
+| [tf-python](crates/tf-python/python/tensorflow_rs) | Inspect the Python wrappers, type signatures and [native bindings](crates/tf-python/src/lib.rs). |
+
+## Contribute
+
+A small reproducible example of a wrong result is a useful contribution. Include the input
+values, shapes, dtypes, expected result and the command you ran. For implementation work,
+start with the [contributor guide](CONTRIBUTING.md) and [extension recipes](docs/02-how-to-extend.md).
+
+The [architecture notes](ARCHITECTURE.md) and [milestone designs](docs/03-milestone-guides.md)
+include proposals. The table above describes the implemented scope.

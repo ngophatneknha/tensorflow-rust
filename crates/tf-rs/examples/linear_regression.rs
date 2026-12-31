@@ -21,10 +21,8 @@ fn main() -> tf_rs::Result<()> {
         let loss = y_pred.sub(&y)?.square()?.mean()?;
         let grads = tape.gradients_for_vars(&loss, &[w.clone(), b.clone()])?;
 
-        optimizer.apply_gradients(&[
-            (grads[0].clone(), w.clone()),
-            (grads[1].clone(), b.clone()),
-        ])?;
+        optimizer
+            .apply_gradients(&[(grads[0].clone(), w.clone()), (grads[1].clone(), b.clone())])?;
 
         if step % 40 == 0 || step == 1 {
             println!(

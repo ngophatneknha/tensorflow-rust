@@ -17,7 +17,16 @@ fn main() -> tf_rs::Result<()> {
     println!("{}", model.summary());
 
     let mut optimizer = Adam::new(0.05);
-    let history = model.fit(&x, &y, &MeanSquaredError, &mut optimizer, 400, 4, false, false)?;
+    let history = model.fit(
+        &x,
+        &y,
+        &MeanSquaredError,
+        &mut optimizer,
+        400,
+        4,
+        false,
+        false,
+    )?;
 
     println!(
         "Initial loss: {:.6} -> Final loss: {:.6}",

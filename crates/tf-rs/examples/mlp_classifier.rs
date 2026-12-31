@@ -42,14 +42,27 @@ fn main() -> tf_rs::Result<()> {
     let loss_fn = SparseCategoricalCrossentropy::new(true);
     let mut optimizer = Adam::new(0.02);
 
-    model.fit(&x_train, &y_train, &loss_fn, &mut optimizer, 60, 32, true, false)?;
+    model.fit(
+        &x_train,
+        &y_train,
+        &loss_fn,
+        &mut optimizer,
+        60,
+        32,
+        true,
+        false,
+    )?;
 
     let train_acc = model.evaluate_accuracy(&x_train, &y_train)?;
     let test_acc = model.evaluate_accuracy(&x_test, &y_test)?;
     let test_loss = model.evaluate_loss(&x_test, &y_test, &loss_fn)?;
 
     println!("Train accuracy: {:.2}%", train_acc * 100.0);
-    println!("Test  accuracy: {:.2}% (loss: {:.4})", test_acc * 100.0, test_loss);
+    println!(
+        "Test  accuracy: {:.2}% (loss: {:.4})",
+        test_acc * 100.0,
+        test_loss
+    );
 
     Ok(())
 }

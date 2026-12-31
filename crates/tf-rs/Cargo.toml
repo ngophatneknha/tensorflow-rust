@@ -3,7 +3,8 @@ name = "tf-rs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "TensorFlow reimplemented in pure Rust — unified facade crate (tf_rs)"
+repository.workspace = true
+description = "CPU tensors and automatic differentiation in Rust — unified facade (tf_rs)"
 
 [dependencies]
 tf-core.workspace = true
