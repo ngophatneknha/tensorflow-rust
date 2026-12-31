@@ -41,6 +41,24 @@ network engine. Both hold out 30 of 150 Iris rows with ten samples per species
 and report accuracy, macro F1 and a confusion matrix. Add `--help` after
 `--` to see model choices and the format for your own CSV file.
 
+## Save a classifier and predict on new rows
+
+The prebuilt archive includes `features.csv`. With the source checkout, create
+that file with a single line `5.1,3.5,1.4,0.2`. Run these commands in a directory
+where `iris.json` does not exist yet.
+
+```sh
+./tf-tabular --model logistic --pca 2 --save iris.json
+./tf-tabular --load iris.json --csv features.csv
+```
+
+The second command prints `Iris-setosa`. The file stores the training split's
+scaler, PCA axes, classifier and label names. For your own data, omit the target
+at prediction time and keep feature names and order unchanged.
+See [model formats and validation in Vietnamese](docs/08-stage2.md).
+
+## Use the Rust API
+
 To reuse a fitted classifier in a Rust application, add
 `tf-rs = { path = "../tensorflow-rust/crates/tf-rs" }` under `[dependencies]`
 in a neighboring project's `Cargo.toml`.
@@ -142,7 +160,7 @@ run both CNN examples.
 
 | Area | Available | Current limits |
 |---|---|---|
-| Tabular ML | Decision trees, random forests, k-NN, Gaussian naive Bayes, linear and ridge regression, k-means, scaling, holdout splits, cross-validation, metrics | Dense finite f64 features, one target per row. The CLI evaluates one split per run. Fitted tabular models are held in memory. |
+| Tabular ML | Logistic regression, linear and RBF SVM, gradient boosting, trees, forests, k-NN, Gaussian naive Bayes, linear and ridge regression, k-means, PCA, scaling, cross-validation and JSON snapshots | Dense finite f64 features in memory. The CLI evaluates one split per supervised run. Files up to 128 MiB. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |

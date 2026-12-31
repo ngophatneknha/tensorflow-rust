@@ -12,11 +12,21 @@
 //! ```
 #![forbid(unsafe_code)]
 mod bayes;
+mod boost;
+mod logistic;
+mod pca;
+mod svm;
+pub use boost::{BoostOptions, GradientBoostingClassifier, GradientBoostingRegressor};
+pub use logistic::{LogisticOptions, LogisticRegression};
+pub use pca::Pca;
+pub use svm::{Kernel, SvmClassifier, SvmOptions};
 mod cluster;
 pub mod datasets;
 mod linear;
 pub mod metrics;
 pub mod model_selection;
+mod persistence;
+pub use persistence::ModelFile;
 mod neighbors;
 pub mod preprocessing;
 mod tree;
@@ -121,3 +131,7 @@ predictor!(DecisionTreeClassifier, usize);
 predictor!(GaussianNB, usize);
 predictor!(KNeighborsClassifier, usize);
 predictor!(KMeans, usize);
+predictor!(LogisticRegression, usize);
+predictor!(SvmClassifier, usize);
+predictor!(GradientBoostingClassifier, usize);
+predictor!(GradientBoostingRegressor, f64);

@@ -26,7 +26,8 @@ impl TreeOptions {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 enum Node {
     Leaf(Row),
     Split {
@@ -128,7 +129,8 @@ impl Training<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct DecisionTreeClassifier {
     labels: Vec<usize>,
     n_features: usize,
@@ -190,7 +192,8 @@ impl Default for ForestOptions {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct RandomForestClassifier {
     labels: Vec<usize>,
     n_features: usize,
@@ -263,3 +266,46 @@ impl RandomForestClassifier {
             .collect())
     }
 }
+use crate::persistence::{checked_model, labels_ok, require, vector};
+impl Node {
+    fn valid(&self, p: usize, k: usize, depth: usize) -> bool {
+        match self {
+            Self::Leaf(probs) => {
+                vector(probs, k)
+                    && probs.iter().all(|&v| v >= 0.)
+                    && (probs.iter().sum::<f64>() - 1.).abs() < 1e-8
+            }
+            Self::Split {
+                column,
+                threshold,
+                left,
+                right,
+            } => {
+                depth < 64
+                    && *column < p
+                    && threshold.is_finite()
+                    && left.valid(p, k, depth + 1)
+                    && right.valid(p, k, depth + 1)
+            }
+        }
+    }
+}
+checked_model!(DecisionTreeClassifier, |m| {
+    require(
+        m.n_features > 0
+            && labels_ok(&m.labels, 1)
+            && m.root.valid(m.n_features, m.labels.len(), 0),
+    )?;
+    Ok(m.n_features)
+});
+checked_model!(RandomForestClassifier, |m| {
+    require(
+        m.n_features > 0
+            && labels_ok(&m.labels, 1)
+            && !m.roots.is_empty()
+            && m.roots
+                .iter()
+                .all(|t| t.valid(m.n_features, m.labels.len(), 0)),
+    )?;
+    Ok(m.n_features)
+});

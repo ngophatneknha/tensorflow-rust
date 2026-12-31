@@ -4,7 +4,8 @@ use crate::{
 
 /// Independent Gaussian likelihoods. Add 1e-9 times the largest feature
 /// variance to each conditional variance for numerical stability.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct GaussianNB {
     labels: Vec<usize>,
     means: Vec<Row>,
@@ -87,3 +88,17 @@ impl GaussianNB {
             .collect())
     }
 }
+use crate::persistence::{checked_model, labels_ok, matrix, require, vector};
+checked_model!(GaussianNB, |m| {
+    let k = m.labels.len();
+    let p = m.means.first().map_or(0, Vec::len);
+    require(
+        labels_ok(&m.labels, 1)
+            && matrix(&m.means, k, p)
+            && matrix(&m.vars, k, p)
+            && m.vars.iter().flatten().all(|&v| v > 0.)
+            && vector(&m.log_priors, k)
+            && (m.log_priors.iter().map(|v| v.exp()).sum::<f64>() - 1.).abs() < 1e-8,
+    )?;
+    Ok(p)
+});

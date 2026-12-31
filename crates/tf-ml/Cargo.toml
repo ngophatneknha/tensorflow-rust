@@ -9,3 +9,6 @@ description = "Classical machine learning for tabular data in native Rust"
 [dependencies]
 tf-core.workspace = true
 rayon.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }

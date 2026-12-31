@@ -13,7 +13,8 @@ fn nearest(row: &[f64], centers: &[Row]) -> Result<(usize, f64)> {
 }
 
 /// One seeded k-means++ initialization followed by Lloyd iterations.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct KMeans {
     centers: Vec<Row>,
     inertia: f64,
@@ -93,3 +94,8 @@ impl KMeans {
             .collect()
     }
 }
+use crate::persistence::{checked_model, require};
+checked_model!(KMeans, |m| {
+    require(m.inertia.is_finite() && m.inertia >= 0. && m.iterations > 0)?;
+    width(&m.centers)
+});

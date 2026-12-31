@@ -1,7 +1,8 @@
 //! Ordinary and L2-regularized least squares via incremental QR factorization.
 use crate::{check, finite, invalid, paired, preprocessing::StandardScaler, width, Result, Row};
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct LinearRegression {
     coefficients: Row,
     intercept: f64,
@@ -93,3 +94,9 @@ impl LinearRegression {
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
+use crate::persistence::{checked_model, require, vector};
+checked_model!(LinearRegression, |m| {
+    let p = m.coefficients.len();
+    require(vector(&m.coefficients, p) && m.intercept.is_finite())?;
+    Ok(p)
+});

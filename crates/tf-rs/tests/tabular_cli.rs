@@ -56,3 +56,130 @@ fn cli_reads_user_csv_and_rejects_bad_options() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
     }
 }
+
+#[test]
+fn fresh_process_reproduces_predictions_and_checks_header() {
+    let dir = std::env::temp_dir().join(format!("tabular-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let train = dir.join("training.csv");
+    let query = dir.join("query.csv");
+    let saved = dir.join("trained.json");
+    let path = saved.to_str().unwrap();
+    std::fs::write(&train,"x,y,label\n0,0,low\n0,1,low\n1,1,low\n1,0,low\n0,2,low\n8,9,high\n9,8,high\n9,9,high\n8,8,high\n9,7,high\n").unwrap();
+    std::fs::write(&query, "x,y\n0,0\n9,9\n").unwrap();
+    let infer = || run(&["--load", path, "--csv", query.to_str().unwrap(), "--header"]);
+    for model in [
+        "logistic", "svm", "svm-rbf", "boost", "forest", "tree", "knn", "bayes", "mlp",
+    ] {
+        let out = run(&[
+            "--model",
+            model,
+            "--header",
+            "--csv",
+            train.to_str().unwrap(),
+            "--pca",
+            "1",
+            "--save",
+            path,
+        ]);
+        assert!(
+            out.status.success(),
+            "{model}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for _ in 0..2 {
+            let out = infer();
+            assert!(
+                out.status.success(),
+                "{model}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(out.stdout)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                ["low", "high"],
+                "{model}"
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::write(
+        &train,
+        "x,y,z\n1,0,3\n2,0,5\n3,1,7\n4,2,9\n5,1,11\n6,0,13\n7,0,15\n8,0,17\n9,0,19\n10,1,21\n",
+    )
+    .unwrap();
+    for model in ["linear", "ridge", "boost-reg"] {
+        let out = run(&[
+            "--model",
+            model,
+            "--header",
+            "--csv",
+            train.to_str().unwrap(),
+            "--save",
+            path,
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let out = infer();
+        assert!(out.status.success());
+        let values = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| s.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(values.len(), 2);
+        assert!(values[0] < values[1]);
+        std::fs::write(&query, "y,x\n0,0\n9,9\n").unwrap();
+        assert!(!infer().status.success());
+        std::fs::write(&query, "x,y\n0,0\n9,9\n").unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_file(train).unwrap();
+    std::fs::remove_file(query).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn standalone_pca_restores_projection_and_protects_existing_files() {
+    let dir = std::env::temp_dir().join(format!("tabular-pca-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("data.csv");
+    let model = dir.join("pca.json");
+    let path = model.to_str().unwrap();
+    let csv = input.to_str().unwrap();
+    std::fs::write(&input, "x,y\n1,2\n3,4\n5,6\n").unwrap();
+    let args = [
+        "--model", "pca", "--csv", csv, "--header", "--pca", "1", "--save", path,
+    ];
+    let train = run(&args);
+    assert!(
+        train.status.success(),
+        "{}",
+        String::from_utf8_lossy(&train.stderr)
+    );
+    let original = std::fs::read(path).unwrap();
+    assert!(!run(&args).status.success());
+    assert_eq!(original, std::fs::read(path).unwrap());
+    let infer = || run(&["--load", path, "--csv", csv, "--header"]);
+    let result = infer();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, train.stdout);
+    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 3);
+    assert!(
+        !run(&["--load", path, "--csv", csv, "--header", "--seed", "1"])
+            .status
+            .success()
+    );
+    for bad in ["x,y\n1,NaN", "x,y\n1,2,3", "x,x\n1,2", "x,y\n"] {
+        std::fs::write(&input, bad).unwrap();
+        assert!(!infer().status.success(), "{bad}");
+    }
+    std::fs::remove_file(input).unwrap();
+    std::fs::remove_file(model).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

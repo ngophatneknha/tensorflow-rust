@@ -12,3 +12,4 @@ tf-autograd.workspace = true
 tf-nn.workspace = true
 tf-graph.workspace = true
 tf-ml.workspace = true
+serde.workspace = true

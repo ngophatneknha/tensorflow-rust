@@ -55,6 +55,11 @@ Ví dụ tổng hợp này tuân theo công thức `score = 10 + 2 * hours + 2 *
 | `knn` | Nhãn | Chuẩn hóa rồi tìm 5 láng giềng gần nhất |
 | `bayes` | Nhãn | Gaussian Naive Bayes |
 | `mlp` | Nhãn | Chuẩn hóa rồi huấn luyện mạng nơ-ron float32 |
+| `logistic` | Nhãn | Chuẩn hóa và tối ưu log loss có phạt L2 |
+| `svm`, `svm-rbf` | Nhãn | Chuẩn hóa và phân loại theo cặp bằng nhân tuyến tính hoặc RBF |
+| `boost` | Nhãn | Mỗi vòng học một cây cho từng lớp |
+| `boost-reg` | Số thực | Học cây trên phần dư của vòng trước |
+| `pca` | Không có cột đích | Chiếu các hàng lên `--pca K` trục, mặc định 2 |
 | `linear` | Số thực | Hồi quy bình phương tối thiểu bằng phân rã QR |
 | `ridge` | Số thực | Hồi quy Ridge với alpha bằng 1, không phạt hệ số chặn |
 
@@ -100,7 +105,9 @@ fn main() -> tf_rs::Result<()> {
 }
 ```
 
-API còn cung cấp `KMeans::fit(features, k, seed)`, `MinMaxScaler`, `Dataset::from_tensor` và `Dataset::to_tensor`. Dùng `classes()` để đọc thứ tự cột của `predict_proba()`. Các mô hình bảng dùng f64, còn `to_tensor()` chuyển sang f32 để huấn luyện mạng nơ-ron. Dữ liệu và mô hình nằm trong bộ nhớ. CLI hiện chỉ đánh giá một lần chia tập và không lưu mô hình xuống đĩa. Đánh giá chéo thông thường không dành cho chuỗi thời gian hoặc các hàng cùng một đối tượng cần nằm chung một nhóm.
+API còn cung cấp `KMeans::fit(features, k, seed)`, `MinMaxScaler`, `Dataset::from_tensor` và `Dataset::to_tensor`. Dùng `classes()` để đọc thứ tự cột của `predict_proba()`. Các mô hình bảng dùng f64, còn `to_tensor()` chuyển sang f32 để huấn luyện mạng nơ-ron. Dữ liệu phải vừa bộ nhớ. Đánh giá chéo thông thường không dành cho chuỗi thời gian hoặc các hàng cùng một đối tượng cần nằm chung một nhóm.
+
+CLI đánh giá một lần chia tập khi học có giám sát. Xem [hướng dẫn lưu mô hình và dự đoán](08-stage2.md) để dùng `--save`, `--load` và kết hợp PCA với các mô hình trên.
 
 ## Kiểm chứng và nguồn dữ liệu
 

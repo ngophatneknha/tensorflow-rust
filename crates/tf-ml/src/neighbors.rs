@@ -5,7 +5,8 @@ pub(crate) fn squared_distance(a: &[f64], b: &[f64]) -> Result<f64> {
 }
 
 /// Euclidean, uniform-weight nearest neighbors. Distance ties use input order.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct KNeighborsClassifier {
     x: Vec<Row>,
     codes: Vec<usize>,
@@ -65,3 +66,14 @@ impl KNeighborsClassifier {
             .collect())
     }
 }
+use crate::persistence::{checked_model, labels_ok, require};
+checked_model!(KNeighborsClassifier, |m| {
+    require(
+        labels_ok(&m.labels, 1)
+            && m.codes.len() == m.x.len()
+            && m.codes.iter().all(|&i| i < m.labels.len())
+            && m.k > 0
+            && m.k <= m.x.len(),
+    )?;
+    width(&m.x)
+});

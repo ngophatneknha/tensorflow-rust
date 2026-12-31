@@ -1,7 +1,8 @@
 //! Column transforms fitted only on the training set.
 use crate::{check, finite, width, Result, Row};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Affine {
     offset: Row,
     scale: Row,
@@ -28,7 +29,8 @@ impl Affine {
 }
 
 /// Standardize using population variance. Constant columns use scale one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct StandardScaler(Affine);
 impl StandardScaler {
     pub fn fit(x: &[Row]) -> Result<Self> {
@@ -65,7 +67,8 @@ impl StandardScaler {
 }
 
 /// Map training minima to zero and nonconstant maxima to one. No clipping.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct MinMaxScaler(Affine);
 impl MinMaxScaler {
     pub fn fit(x: &[Row]) -> Result<Self> {
@@ -95,7 +98,7 @@ impl MinMaxScaler {
 }
 
 /// Fit standardization once and apply the same transform at inference.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Standardized<M> {
     scaler: StandardScaler,
     model: M,
@@ -120,5 +123,42 @@ impl<M: crate::Predict> Standardized<M> {
     }
     pub fn model(&self) -> &M {
         &self.model
+    }
+}
+use crate::persistence::{checked_model, require, vector, ModelFile};
+impl Affine {
+    fn validate(&self) -> Result<usize> {
+        let p = self.offset.len();
+        require(
+            vector(&self.offset, p) && vector(&self.scale, p) && self.scale.iter().all(|&v| v > 0.),
+        )?;
+        Ok(p)
+    }
+}
+checked_model!(StandardScaler, |m| { m.0.validate() });
+checked_model!(MinMaxScaler, |m| { m.0.validate() });
+
+impl<M: ModelFile> ModelFile for Standardized<M> {
+    fn kind() -> String {
+        format!("Standardized<{}>", M::kind())
+    }
+    fn input_width(&self) -> Result<usize> {
+        let p = self.scaler.input_width()?;
+        require(p == self.model.input_width()?)?;
+        Ok(p)
+    }
+}
+impl<'de, M: ModelFile> serde::Deserialize<'de> for Standardized<M> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields<T> {
+            scaler: StandardScaler,
+            model: T,
+        }
+        let Fields { scaler, model } = Fields::<M>::deserialize(d)?;
+        let value = Self { scaler, model };
+        value.input_width().map_err(serde::de::Error::custom)?;
+        Ok(value)
     }
 }

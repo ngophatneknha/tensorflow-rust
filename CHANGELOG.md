@@ -6,6 +6,10 @@
 
 - Train and evaluate tabular models using `tf_rs::ml` or the offline
   `tf-tabular` executable. Use the bundled Iris data or a numeric CSV.
+- Fit binary and multinomial logistic regression, linear and RBF SVM,
+  PCA, and gradient boosting for regression or classification.
+- Save fitted models with `ModelFile`. Use `tf-tabular --save` and `--load` to
+  keep preprocessing, CSV feature order and label names with the estimator.
 - Cargo's default workspace build and test suite work without Python.
   For direct work on the optional PyO3 crate, enable the `bindings` feature.
   The Python package build selects `extension-module` automatically.
