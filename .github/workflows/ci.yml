@@ -52,7 +52,7 @@ jobs:
         run: |
           cargo test --locked --workspace
           cargo run --locked --offline -p tf-rs --example residual_cnn
-          cargo build --release --locked --offline -p tf-rs --bin tf-tabular
+          cargo build --release --locked --offline -p tf-rs --bin tf-tabular --bin tf-sequence
           mkdir preview
           suffix=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
@@ -70,6 +70,26 @@ jobs:
           prediction=$("./tf-tabular$suffix" --load ../pipeline.json --csv features.csv)
           test "$prediction" = "Iris-setosa"
           tar -czf ../tf-tabular.tar.gz *
+          cd ..
+          mkdir sequence
+          cp "target/release/tf-sequence$suffix" LICENSE docs/10-sequences.md sequence/
+          cd sequence
+          for model in lstm gru attention encoder transformer; do
+            weights="../sequence-$model.json"
+            "./tf-sequence$suffix" --model "$model" --save "$weights" > "../$model.log"
+            cat "../$model.log"
+            before=$(tail -n 1 "../$model.log")
+            after=$("./tf-sequence$suffix" --model "$model" --load "$weights")
+            test "$before" = "$after"
+          done
+          tar -czf ../tf-sequence.tar.gz *
+      - name: Retain the sequence demonstration
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tf-sequence-${{ runner.os }}-${{ runner.arch }}
+          path: tf-sequence.tar.gz
+          if-no-files-found: error
+          retention-days: 14
       - name: Retain the native executable and notices
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

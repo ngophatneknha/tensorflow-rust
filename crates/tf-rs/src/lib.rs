@@ -4,7 +4,7 @@
 //! - [`ml`]: tabular datasets, preprocessing, model selection, classification, regression and clustering
 //! - [`tf_core`]: Multi-DType `Tensor`, `BFCAllocator`, Copy-on-Write storage, fancy slicing, `einsum`, broadcasting, extensible `Backend` trait + multi-threaded CPU kernels
 //! - [`tf_autograd`]: Higher-order `GradientTape`, `Variable`, `custom_gradient`, `jacobian`, and forward-mode `DualTensor` / `forward_jvp`
-//! - [`tf_nn`] (re-exported as [`keras`]): `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `Sequential`, `FunctionalModel`, losses, and `SGD`/`Adam`/`RMSprop` optimizers
+//! - [`tf_nn`] (re-exported as [`keras`]): recurrent layers, Transformer stacks, attention, CNNs, normalization, sequential and functional models, losses, optimizers and validation-based training.
 //! - [`tf_graph`] (re-exported as [`graph`]): Static Computational Graph IR with constant folding and dead-code elimination
 
 //!

@@ -273,6 +273,10 @@ impl Default for FitOptions<'_> {
 pub trait Model: Send + Sync {
     fn forward(&self, inputs: &[TrackedTensor], training: bool) -> Result<Vec<TrackedTensor>>;
     fn trainable_variables(&self) -> Vec<Variable>;
+    /// Parameters and persistent inference buffers, each in stable order.
+    fn checkpoint_variables(&self) -> Vec<Variable> {
+        self.trainable_variables()
+    }
 
     fn count_params(&self) -> usize {
         self.trainable_variables()
@@ -388,10 +392,10 @@ pub trait Model: Send + Sync {
         Ok(history)
     }
 
-    /// Save all trainable weights to a JSON checkpoint file.
+    /// Save parameters and inference buffers to a JSON checkpoint file.
     fn save_weights(&self, path: impl AsRef<Path>) -> Result<()> {
         let mut entries = Vec::new();
-        for var in self.trainable_variables() {
+        for var in self.checkpoint_variables() {
             let data = var.value().to_tensor_data()?;
             if data.values.iter().any(|v| !v.is_finite()) {
                 return Err(TfError::SerializationError(format!(
@@ -412,7 +416,7 @@ pub trait Model: Send + Sync {
         Ok(())
     }
 
-    /// Load trainable weights from a JSON checkpoint file.
+    /// Load parameters and inference buffers from a JSON checkpoint file.
     fn load_weights(&self, path: impl AsRef<Path>) -> Result<()> {
         let json =
             fs::read_to_string(path).map_err(|e| TfError::SerializationError(e.to_string()))?;
@@ -424,7 +428,7 @@ pub trait Model: Send + Sync {
                 ckpt.format_version
             )));
         }
-        let vars = self.trainable_variables();
+        let vars = self.checkpoint_variables();
         if vars.len() != ckpt.variables.len() {
             return Err(TfError::SerializationError(format!(
                 "checkpoint variable count mismatch: model has {}, checkpoint has {}",
@@ -469,6 +473,14 @@ pub trait Model: Send + Sync {
 }
 
 impl Model for Sequential {
+    fn checkpoint_variables(&self) -> Vec<Variable> {
+        let mut seen = HashSet::new();
+        self.layers
+            .iter()
+            .flat_map(|l| l.checkpoint_variables())
+            .filter(|v| seen.insert(v.id()))
+            .collect()
+    }
     fn forward(&self, inputs: &[TrackedTensor], training: bool) -> Result<Vec<TrackedTensor>> {
         let [x] = inputs else {
             return Err(TfError::InvalidArgument(

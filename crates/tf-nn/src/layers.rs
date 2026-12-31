@@ -9,6 +9,10 @@ pub trait Layer: Send + Sync {
     fn layer_type(&self) -> &'static str;
     fn call(&self, input: &TrackedTensor, training: bool) -> Result<TrackedTensor>;
     fn trainable_variables(&self) -> Vec<Variable>;
+    /// Stable inference state, including non-trainable moving statistics.
+    fn checkpoint_variables(&self) -> Vec<Variable> {
+        self.trainable_variables()
+    }
     fn param_count(&self) -> usize {
         self.trainable_variables()
             .iter()

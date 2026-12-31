@@ -121,9 +121,9 @@ impl FunctionalModel {
             if let Op::Layer(layer) = &node.0.op {
                 variables.extend(
                     layer
-                        .trainable_variables()
+                        .checkpoint_variables()
                         .into_iter()
-                        .filter(|v| v.is_trainable() && seen.insert(v.id())),
+                        .filter(|v| seen.insert(v.id())),
                 );
             }
             let sources = node.0.parents.iter().map(|p| slots[&p.key()]).collect();
@@ -171,6 +171,13 @@ impl FunctionalModel {
 
 impl Model for FunctionalModel {
     fn trainable_variables(&self) -> Vec<Variable> {
+        self.variables
+            .iter()
+            .filter(|v| v.is_trainable())
+            .cloned()
+            .collect()
+    }
+    fn checkpoint_variables(&self) -> Vec<Variable> {
         self.variables.clone()
     }
 
