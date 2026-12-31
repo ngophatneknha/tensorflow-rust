@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tf-core",
+    "crates/tf-autograd",
+    "crates/tf-nn",
+    "crates/tf-graph",
+    "crates/tf-rs",
+    "crates/tf-python",
+]
+default-members = [
+    "crates/tf-core",
+    "crates/tf-autograd",
+    "crates/tf-nn",
+    "crates/tf-graph",
+    "crates/tf-rs",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tf-core = { path = "crates/tf-core" }
+tf-autograd = { path = "crates/tf-autograd" }
+tf-nn = { path = "crates/tf-nn" }
+tf-graph = { path = "crates/tf-graph" }

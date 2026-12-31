@@ -1,0 +1,12 @@
+[package]
+name = "tf-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TensorFlow reimplemented in pure Rust — unified facade crate (tf_rs)"
+
+[dependencies]
+tf-core.workspace = true
+tf-autograd.workspace = true
+tf-nn.workspace = true
+tf-graph.workspace = true

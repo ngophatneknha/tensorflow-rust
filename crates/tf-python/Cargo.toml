@@ -1,0 +1,20 @@
+[package]
+name = "tf-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Python bindings (PyO3 + maturin) exposing TensorFlow-compatible API backed by Rust"
+
+[lib]
+name = "_tensorflow_rs"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["abi3-py39"] }
+tf-core.workspace = true
+tf-autograd.workspace = true
+tf-nn.workspace = true

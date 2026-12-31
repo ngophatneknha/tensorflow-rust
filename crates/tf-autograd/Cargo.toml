@@ -1,0 +1,9 @@
+[package]
+name = "tf-autograd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reverse-mode automatic differentiation (tf.GradientTape & tf.Variable) for tensorflow-rust"
+
+[dependencies]
+tf-core.workspace = true
