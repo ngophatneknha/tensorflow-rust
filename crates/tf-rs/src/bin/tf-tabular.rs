@@ -2,12 +2,15 @@
 #![forbid(unsafe_code)]
 #[path = "tabular/bundle.rs"]
 mod bundle;
+#[path = "tabular/search.rs"]
+mod search;
 use bundle::{Bundle, Output};
 use std::{collections::BTreeMap, env, error::Error, fs, path::Path, process::ExitCode};
 use tf_rs::keras::{Activation, Adam, Dense, Sequential, SparseCategoricalCrossentropy};
 use tf_rs::ml::{
-    datasets::{from_csv, load_iris, IRIS_NAMES},
+    datasets::{from_csv, from_csv_with_missing, load_iris, IRIS_NAMES},
     metrics::*,
+    preprocessing::{ImputeStrategy, UnknownCategory},
     *,
 };
 use tf_rs::{set_global_seed, Tensor};
@@ -24,8 +27,15 @@ Source https://doi.org/10.24432/C56C76, bezdekIris.data
   --csv PATH       Unquoted numeric features. For supervised training add a final target.
   --header         Read column names, checked in order during inference
   --model NAME     forest (default), tree, knn, bayes, mlp, logistic, svm, svm-rbf,
-                   boost (classification), linear, ridge, boost-reg (regression), pca
+                   boost, ada, extra, hist (classification), linear, ridge, boost-reg,
+                   hist-reg (regression), pca
   --pca K          Number of principal components. Standalone PCA defaults to two.
+  --impute METHOD  Fill empty CSV fields with mean, median or mode learned on training rows
+  --one-hot LIST   Expand numeric category columns, e.g. 1,3 (one-based). Unseen levels give zeros
+  --degree D       Add monomials up to degree D before scaling or PCA (no constant)
+  --grid LIST      Candidate values for logistic L2, svm/svm-rbf C, knn k or ridge alpha
+  --folds K        Inner validation folds for --grid (default 5)
+  --trials N       Sample N entries of --grid without replacement using --seed
   --save FILE      Write a new JSON file with the fitted model and preprocessing
   --load FILE      Print predictions from a saved file without retraining
   --test-size F    Fraction held out for evaluation (default 0.2)
@@ -39,7 +49,15 @@ Examples
   tf-tabular --model svm-rbf --seed 7
   tf-tabular --csv data.csv --header --model boost-reg";
 
+#[derive(Clone)]
 struct Options {
+    impute: Option<ImputeStrategy>,
+    one_hot: Vec<usize>,
+    degree: Option<usize>,
+    grid: Option<Row>,
+    folds: Option<usize>,
+    trials: Option<usize>,
+    parameter: Option<f64>,
     model: String,
     seed: u64,
     fraction: f64,
@@ -74,7 +92,7 @@ fn schema(text: &str, supervised: bool) -> Outcome<Vec<String>> {
     Ok(columns)
 }
 
-fn features(text: &str, header: bool) -> Outcome<Vec<Row>> {
+fn features(text: &str, header: bool, missing: bool) -> Outcome<Vec<Row>> {
     let mut input = text
         .lines()
         .enumerate()
@@ -87,6 +105,9 @@ fn features(text: &str, header: bool) -> Outcome<Vec<Row>> {
         let row = line
             .split(',')
             .map(|s| {
+                if missing && s.trim().is_empty() {
+                    return Ok(f64::NAN);
+                }
                 s.trim()
                     .parse::<f64>()
                     .ok()
@@ -129,6 +150,13 @@ fn print_values(model: &Bundle, x: &[Row]) -> Outcome<()> {
 fn run() -> Outcome<()> {
     let mut args = env::args().skip(1);
     let mut opts = Options {
+        impute: None,
+        one_hot: vec![],
+        degree: None,
+        grid: None,
+        trials: None,
+        folds: None,
+        parameter: None,
         model: "forest".into(),
         seed: 42,
         fraction: 0.2,
@@ -144,10 +172,7 @@ fn run() -> Outcome<()> {
             args.next()
                 .ok_or_else(|| format!("missing value for {flag}"))
         };
-        training_flags |= matches!(
-            flag.as_str(),
-            "--model" | "--pca" | "--seed" | "--test-size" | "--save"
-        );
+        training_flags |= !matches!(flag.as_str(), "--csv" | "--header" | "--load");
         match flag.as_str() {
             "-h" | "--help" => {
                 println!("{HELP}");
@@ -168,6 +193,36 @@ fn run() -> Outcome<()> {
                     .parse()
                     .map_err(|_| "expected a fraction for --test-size")?
             }
+            "--impute" => {
+                opts.impute = Some(match value()?.as_str() {
+                    "mean" => ImputeStrategy::Mean,
+                    "median" => ImputeStrategy::Median,
+                    "mode" => ImputeStrategy::MostFrequent,
+                    _ => return Err("expected mean, median or mode".into()),
+                })
+            }
+            "--one-hot" => {
+                opts.one_hot = value()?
+                    .split(',')
+                    .map(|s| {
+                        s.parse::<usize>()
+                            .ok()
+                            .and_then(|i| i.checked_sub(1))
+                            .ok_or("expected positive column numbers")
+                    })
+                    .collect::<std::result::Result<_, _>>()?
+            }
+            "--degree" => opts.degree = Some(value()?.parse()?),
+            "--grid" => {
+                opts.grid = Some(
+                    value()?
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<std::result::Result<_, _>>()?,
+                )
+            }
+            "--trials" => opts.trials = Some(value()?.parse()?),
+            "--folds" => opts.folds = Some(value()?.parse()?),
             "--csv" => opts.csv = Some(value()?),
             "--header" => opts.header = true,
             "--pca" => opts.pca = Some(value()?.parse().map_err(|_| "expected a PCA dimension")?),
@@ -201,6 +256,7 @@ fn run() -> Outcome<()> {
                 .as_deref()
                 .ok_or("--load requires --csv with feature rows only")?,
             opts.header,
+            bundle.accepts_missing(),
         )?;
         return print_values(&bundle, &x);
     }
@@ -209,10 +265,11 @@ fn run() -> Outcome<()> {
             return Err("output already exists, choose a new model filename".into());
         }
     }
+    opts.validate_search()?;
     let bundle = if opts.model == "pca" {
         opts.pca.get_or_insert(2);
         let rows = if let Some(text) = content {
-            features(&text, opts.header)?
+            features(&text, opts.header, opts.impute.is_some())?
         } else {
             load_iris()?.features().to_vec()
         };
@@ -224,15 +281,16 @@ fn run() -> Outcome<()> {
         let model = Bundle::projection(&rows, columns, &opts)?;
         print_values(&model, &rows)?;
         model
-    } else if matches!(opts.model.as_str(), "linear" | "ridge" | "boost-reg") {
+    } else if matches!(
+        opts.model.as_str(),
+        "linear" | "ridge" | "boost-reg" | "hist-reg"
+    ) {
         let text = content
             .as_deref()
             .ok_or("regression requires --csv with a numeric target")?;
-        let data = from_csv(text, opts.header, |s| {
-            s.parse::<f64>().ok().filter(|n| n.is_finite())
-        })?;
+        let data = opts.read_csv(text, |s| s.parse::<f64>().ok().filter(|n| n.is_finite()))?;
         let (train, test) = data.train_test_split(opts.fraction, opts.seed)?;
-        let model = Bundle::fit_regressor(&train, columns, &opts)?;
+        let model = opts.regressor(&train, columns)?;
         let Output::Values(pred) = model.predict(test.features())? else {
             return Err("expected regression".into());
         };
@@ -255,7 +313,7 @@ fn run() -> Outcome<()> {
         let (data, names) = if let Some(text) = content {
             let mut labels = BTreeMap::new();
             let mut names = Vec::new();
-            let data = from_csv(&text, opts.header, |s| {
+            let data = opts.read_csv(&text, |s| {
                 if s.is_empty() {
                     return None;
                 }
@@ -273,7 +331,7 @@ fn run() -> Outcome<()> {
             return Err("classification needs 2 to 4096 distinct labels".into());
         }
         let (train, test) = data.stratified_split(opts.fraction, opts.seed)?;
-        let model = Bundle::fit_classifier(&train, names, columns, &opts)?;
+        let model = opts.classifier(&train, names, columns)?;
         let Output::Labels(pred) = model.predict(test.features())? else {
             return Err("expected classification".into());
         };

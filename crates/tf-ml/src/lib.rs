@@ -1,4 +1,7 @@
-//! Supervised and unsupervised learning on finite, row-major f64 data.
+//! Supervised and unsupervised learning on row-major f64 data.
+//! Use [Dataset::with_missing] and [Step::Impute] to handle missing values.
+//! Fit [Pipeline] inside [model_selection::GridSearchCV] to keep validation rows
+//! out of the preprocessing statistics.
 //!
 //! ```
 //! use tf_ml::{datasets::load_iris, metrics::accuracy_score, RandomForestClassifier};
@@ -11,6 +14,9 @@
 //! # }
 //! ```
 #![forbid(unsafe_code)]
+mod ada;
+pub use ada::AdaBoostClassifier;
+pub use tree::ExtraTreesClassifier;
 mod bayes;
 mod boost;
 mod logistic;
@@ -21,12 +27,17 @@ pub use logistic::{LogisticOptions, LogisticRegression};
 pub use pca::Pca;
 pub use svm::{Kernel, SvmClassifier, SvmOptions};
 mod cluster;
+mod clustering;
+pub use clustering::{agglomerative, dbscan, GaussianMixture, Linkage};
 pub mod datasets;
+mod features;
 mod linear;
 pub mod metrics;
 pub mod model_selection;
 mod persistence;
+mod pipeline;
 pub use persistence::ModelFile;
+pub use pipeline::{FeaturePipeline, Pipeline, Step};
 mod neighbors;
 pub mod preprocessing;
 mod tree;
@@ -125,12 +136,15 @@ macro_rules! predictor {
         }
     };
 }
+predictor!(AdaBoostClassifier, usize);
+predictor!(ExtraTreesClassifier, usize);
 predictor!(LinearRegression, f64);
 predictor!(RandomForestClassifier, usize);
 predictor!(DecisionTreeClassifier, usize);
 predictor!(GaussianNB, usize);
 predictor!(KNeighborsClassifier, usize);
 predictor!(KMeans, usize);
+predictor!(GaussianMixture, usize);
 predictor!(LogisticRegression, usize);
 predictor!(SvmClassifier, usize);
 predictor!(GradientBoostingClassifier, usize);

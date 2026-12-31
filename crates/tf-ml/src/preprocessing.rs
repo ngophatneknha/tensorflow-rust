@@ -11,20 +11,35 @@ struct Affine {
 impl Affine {
     fn apply(&self, x: &[Row], inverse: bool) -> Result<Vec<Row>> {
         check(x, self.scale.len())?;
-        x.iter()
-            .map(|row| {
-                row.iter()
-                    .enumerate()
-                    .map(|(i, &v)| {
-                        finite(if inverse {
-                            v * self.scale[i] + self.offset[i]
-                        } else {
-                            (v - self.offset[i]) / self.scale[i]
-                        })
-                    })
-                    .collect()
-            })
-            .collect()
+        use rayon::prelude::*;
+        use wide::f64x4;
+        let apply = |row: &Row| -> Result<Row> {
+            let mut out = Vec::with_capacity(row.len());
+            let mut i = 0;
+            while i + 4 <= row.len() {
+                let load = |v: &Row| f64x4::new([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+                let (v, m, s) = (load(row), load(&self.offset), load(&self.scale));
+                let block = if inverse { v * s + m } else { (v - m) / s };
+                out.extend_from_slice(&block.to_array());
+                i += 4;
+            }
+            for (j, &v) in row.iter().enumerate().skip(i) {
+                out.push(if inverse {
+                    v * self.scale[j] + self.offset[j]
+                } else {
+                    (v - self.offset[j]) / self.scale[j]
+                });
+            }
+            if out.iter().any(|v| !v.is_finite()) {
+                return Err(crate::invalid("non-finite scaling result"));
+            }
+            Ok(out)
+        };
+        if x.len().saturating_mul(self.scale.len()) >= 262144 {
+            x.par_iter().with_min_len(128).map(apply).collect()
+        } else {
+            x.iter().map(apply).collect()
+        }
     }
 }
 
@@ -125,6 +140,9 @@ impl<M: crate::Predict> Standardized<M> {
         &self.model
     }
 }
+pub use crate::features::{
+    ImputeStrategy, OneHotEncoder, PolynomialFeatures, SimpleImputer, UnknownCategory,
+};
 use crate::persistence::{checked_model, require, vector, ModelFile};
 impl Affine {
     fn validate(&self) -> Result<usize> {

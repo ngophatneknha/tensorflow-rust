@@ -14,6 +14,12 @@ impl<Y> Dataset<Y> {
         width(&x)?;
         Ok(Self { x, y })
     }
+    /// Explicitly accept NaN as missing. Fit an imputer within each training fold.
+    pub fn with_missing(x: Vec<Row>, y: Vec<Y>) -> Result<Self> {
+        paired(&x, &y)?;
+        crate::features::missing_width(&x)?;
+        Ok(Self { x, y })
+    }
     pub fn len(&self) -> usize {
         self.y.len()
     }
@@ -61,7 +67,7 @@ impl<Y: Clone> Dataset<Y> {
         if let Some(&i) = indices.iter().find(|&&i| i >= self.len()) {
             return Err(invalid(format!("sample index {i} is out of bounds")));
         }
-        Self::new(
+        Self::with_missing(
             indices.iter().map(|&i| self.x[i].clone()).collect(),
             indices.iter().map(|&i| self.y[i].clone()).collect(),
         )
@@ -73,6 +79,23 @@ impl<Y: Clone> Dataset<Y> {
 pub fn from_csv<Y>(
     text: &str,
     header: bool,
+    parse_label: impl FnMut(&str) -> Option<Y>,
+) -> Result<Dataset<Y>> {
+    parse_csv(text, header, false, parse_label)
+}
+
+/// Treat empty feature fields as NaN. Reject textual NaNs and infinities.
+pub fn from_csv_with_missing<Y>(
+    text: &str,
+    header: bool,
+    parse_label: impl FnMut(&str) -> Option<Y>,
+) -> Result<Dataset<Y>> {
+    parse_csv(text, header, true, parse_label)
+}
+fn parse_csv<Y>(
+    text: &str,
+    header: bool,
+    missing: bool,
     mut parse_label: impl FnMut(&str) -> Option<Y>,
 ) -> Result<Dataset<Y>> {
     let mut x = Vec::new();
@@ -100,6 +123,9 @@ pub fn from_csv<Y>(
             .iter()
             .enumerate()
             .map(|(j, v)| {
+                if missing && v.is_empty() {
+                    return Ok(f64::NAN);
+                }
                 v.parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite())
@@ -114,7 +140,7 @@ pub fn from_csv<Y>(
         x.push(row);
         y.push(label);
     }
-    Dataset::new(x, y)
+    Dataset::with_missing(x, y)
 }
 
 /// Species in label order for the bundled Iris dataset.

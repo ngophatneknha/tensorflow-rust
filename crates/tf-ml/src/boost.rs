@@ -48,11 +48,57 @@ fn mean(y: &[f64]) -> Result<f64> {
         .enumerate()
         .try_fold(0., |m, (i, &v)| finite(m + (v - m) / (i + 1) as f64))
 }
-impl Tree {
-    fn fit(x: &[Row], y: &[f64], opts: BoostOptions) -> Result<Self> {
-        Self::grow(x, y, (0..x.len()).collect(), opts)
+// Pre-bin each column once per fit. Only the selected raw thresholds
+// survive into the prediction trees, which use the ordinary snapshot format.
+struct Bins {
+    cuts: Row,
+    codes: Vec<u8>,
+}
+fn bins(x: &[Row], count: Option<usize>) -> Result<Option<Vec<Bins>>> {
+    let Some(count) = count else { return Ok(None) };
+    if !(2..=256).contains(&count) {
+        return Err(invalid("expected 2..=256 histogram bins"));
     }
-    fn grow(x: &[Row], y: &[f64], mut indices: Vec<usize>, opts: BoostOptions) -> Result<Self> {
+    Ok(Some(
+        (0..x[0].len())
+            .map(|j| {
+                let mut values = x.iter().map(|row| row[j]).collect::<Row>();
+                values.sort_unstable_by(f64::total_cmp);
+                values.dedup();
+                let n = values.len().min(count);
+                let cuts = (1..n)
+                    .map(|i| {
+                        let pos = i * values.len() / n;
+                        let (a, b) = (values[pos - 1], values[pos]);
+                        let mid = a.midpoint(b);
+                        if mid < b {
+                            mid
+                        } else {
+                            a
+                        }
+                    })
+                    .collect::<Row>();
+                let codes = x
+                    .iter()
+                    .map(|row| cuts.partition_point(|v| *v < row[j]) as u8)
+                    .collect();
+                Bins { cuts, codes }
+            })
+            .collect(),
+    ))
+}
+
+impl Tree {
+    fn fit(x: &[Row], y: &[f64], opts: BoostOptions, bins: Option<&[Bins]>) -> Result<Self> {
+        Self::grow(x, y, (0..x.len()).collect(), opts, bins)
+    }
+    fn grow(
+        x: &[Row],
+        y: &[f64],
+        mut indices: Vec<usize>,
+        opts: BoostOptions,
+        bins: Option<&[Bins]>,
+    ) -> Result<Self> {
         let n = indices.len();
         let center = indices
             .iter()
@@ -64,25 +110,49 @@ impl Tree {
         }
         let mut best = None;
         let mut gain = 0.;
-        for j in 0..x[0].len() {
-            indices.sort_unstable_by(|&a, &b| x[a][j].total_cmp(&x[b][j]));
-            // Center first so the split criterion is invariant to large offsets.
-            let mut left = 0.;
-            for k in 1..n {
-                let prev = indices[k - 1];
-                left += y[prev] - center;
-                if k < opts.min_samples_leaf || n - k < opts.min_samples_leaf {
-                    continue;
+        if let Some(bins) = bins {
+            for (j, column) in bins.iter().enumerate() {
+                let mut hist = vec![(0usize, 0.); column.cuts.len() + 1];
+                for &i in &indices {
+                    let bin = &mut hist[column.codes[i] as usize];
+                    bin.0 += 1;
+                    bin.1 += y[i] - center;
                 }
-                let (a, b) = (x[prev][j], x[indices[k]][j]);
-                if a == b {
-                    continue;
+                let (mut k, mut left) = (0, 0_f64);
+                for ((count, sum), &cut) in hist.into_iter().zip(&column.cuts) {
+                    k += count;
+                    left += sum;
+                    if k < opts.min_samples_leaf || n - k < opts.min_samples_leaf {
+                        continue;
+                    }
+                    let improvement = finite(left.powi(2) * (1. / k as f64 + 1. / (n - k) as f64))?;
+                    if improvement > gain {
+                        gain = improvement;
+                        best = Some((j, cut));
+                    }
                 }
-                let improvement = finite(left.powi(2) * (1. / k as f64 + 1. / (n - k) as f64))?;
-                if improvement > gain {
-                    gain = improvement;
-                    let mid = a.midpoint(b);
-                    best = Some((j, if mid < b { mid } else { a }));
+            }
+        } else {
+            for j in 0..x[0].len() {
+                indices.sort_unstable_by(|&a, &b| x[a][j].total_cmp(&x[b][j]));
+                // Center first so the split criterion is invariant to large offsets.
+                let mut left = 0.;
+                for k in 1..n {
+                    let prev = indices[k - 1];
+                    left += y[prev] - center;
+                    if k < opts.min_samples_leaf || n - k < opts.min_samples_leaf {
+                        continue;
+                    }
+                    let (a, b) = (x[prev][j], x[indices[k]][j]);
+                    if a == b {
+                        continue;
+                    }
+                    let improvement = finite(left.powi(2) * (1. / k as f64 + 1. / (n - k) as f64))?;
+                    if improvement > gain {
+                        gain = improvement;
+                        let mid = a.midpoint(b);
+                        best = Some((j, if mid < b { mid } else { a }));
+                    }
                 }
             }
         }
@@ -99,8 +169,8 @@ impl Tree {
         Ok(Self::Branch {
             column,
             threshold,
-            left: Box::new(Self::grow(x, y, left, child)?),
-            right: Box::new(Self::grow(x, y, right, child)?),
+            left: Box::new(Self::grow(x, y, left, child, bins)?),
+            right: Box::new(Self::grow(x, y, right, child, bins)?),
         })
     }
     fn eval(&self, row: &[f64]) -> f64 {
@@ -131,15 +201,28 @@ pub struct GradientBoostingRegressor {
 }
 impl GradientBoostingRegressor {
     pub fn fit(x: &[Row], y: &[f64], opts: BoostOptions) -> Result<Self> {
+        Self::train(x, y, opts, None)
+    }
+    /// Bin distinct feature levels by rank once, then scan residual histograms at each split.
+    pub fn fit_histogram(
+        x: &[Row],
+        y: &[f64],
+        opts: BoostOptions,
+        max_bins: usize,
+    ) -> Result<Self> {
+        Self::train(x, y, opts, Some(max_bins))
+    }
+    fn train(x: &[Row], y: &[f64], opts: BoostOptions, max_bins: Option<usize>) -> Result<Self> {
         paired(x, y)?;
         opts.validate()?;
         let p = width(x)?;
+        let columns = bins(x, max_bins)?;
         let base = mean(y)?;
         let mut trees = Vec::new();
         let mut pred = vec![base; x.len()];
         for _ in 0..opts.rounds {
             let residual = y.iter().zip(&pred).map(|(a, b)| a - b).collect::<Row>();
-            let tree = Tree::fit(x, &residual, opts)?;
+            let tree = Tree::fit(x, &residual, opts, columns.as_deref())?;
             for (row, v) in x.iter().zip(&mut pred) {
                 *v = finite(*v + tree.eval(row))?;
             }
@@ -170,9 +253,22 @@ pub struct GradientBoostingClassifier {
 }
 impl GradientBoostingClassifier {
     pub fn fit(x: &[Row], y: &[usize], opts: BoostOptions) -> Result<Self> {
+        Self::train(x, y, opts, None)
+    }
+    /// Bin distinct feature levels by rank once, then scan residual histograms at each split.
+    pub fn fit_histogram(
+        x: &[Row],
+        y: &[usize],
+        opts: BoostOptions,
+        max_bins: usize,
+    ) -> Result<Self> {
+        Self::train(x, y, opts, Some(max_bins))
+    }
+    fn train(x: &[Row], y: &[usize], opts: BoostOptions, max_bins: Option<usize>) -> Result<Self> {
         paired(x, y)?;
         opts.validate()?;
         let p = width(x)?;
+        let columns = bins(x, max_bins)?;
         let (labels, codes) = classes(y);
         let k = labels.len();
         if k < 2 {
@@ -196,7 +292,7 @@ impl GradientBoostingClassifier {
             let mut stage = Vec::new();
             for c in 0..k {
                 let values = residual.iter().map(|r| -r[c]).collect::<Row>();
-                let t = Tree::fit(x, &values, opts)?;
+                let t = Tree::fit(x, &values, opts, columns.as_deref())?;
                 for (row, s) in x.iter().zip(&mut scores) {
                     s[c] = finite(s[c] + t.eval(row))?;
                 }

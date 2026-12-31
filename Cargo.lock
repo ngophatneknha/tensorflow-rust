@@ -558,6 +558,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tf-core",
+ "wide",
 ]
 
 [[package]]

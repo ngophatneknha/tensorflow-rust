@@ -9,6 +9,8 @@ use tf_rs::{
 #[derive(Serialize, Deserialize)]
 enum Classifier {
     Forest(RandomForestClassifier),
+    Ada(AdaBoostClassifier),
+    Extra(ExtraTreesClassifier),
     Tree(DecisionTreeClassifier),
     Bayes(GaussianNB),
     Knn(KNeighborsClassifier),
@@ -32,6 +34,8 @@ enum Estimator {
 #[serde(deny_unknown_fields)]
 struct Transform {
     columns: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    features: Option<FeaturePipeline>,
     scaler: Option<StandardScaler>,
     pca: Option<Pca>,
 }
@@ -70,6 +74,8 @@ impl ModelFile for Bundle {
             Estimator::Classification { model, names } => {
                 ensure(names.len() >= 2 && names.len() <= 4096 && distinct(names))?;
                 let (p, classes) = match model {
+                    Classifier::Ada(m) => (m.input_width()?, m.classes()),
+                    Classifier::Extra(m) => (m.input_width()?, m.classes()),
                     Classifier::Forest(m) => (m.input_width()?, m.classes()),
                     Classifier::Tree(m) => (m.input_width()?, m.classes()),
                     Classifier::Bayes(m) => (m.input_width()?, m.classes()),
@@ -114,6 +120,12 @@ impl ModelFile for Bundle {
         if let Some(s) = &self.transform.scaler {
             ensure(s.input_width()? == width)?;
         }
+        let width = if let Some(f) = &self.transform.features {
+            ensure(f.output_width()? == width)?;
+            f.input_width()?
+        } else {
+            width
+        };
         if let Some(names) = &self.transform.columns {
             ensure(names.len() == width && distinct(names))?;
         }
@@ -127,6 +139,11 @@ impl Transform {
             opts.model.as_str(),
             "logistic" | "svm" | "svm-rbf" | "mlp" | "knn"
         ) || (opts.pca.is_some() && opts.model != "pca");
+        let steps = opts.steps();
+        let fitted = (!steps.is_empty())
+            .then(|| FeaturePipeline::fit_transform(x, &steps))
+            .transpose()?;
+        let x = fitted.as_ref().map_or(x, |(_, rows)| rows.as_slice());
         let scaler = scale.then(|| StandardScaler::fit(x)).transpose()?;
         let mut rows = if let Some(s) = &scaler {
             s.transform(x)?
@@ -140,6 +157,7 @@ impl Transform {
         Ok((
             Self {
                 columns,
+                features: fitted.map(|(m, _)| m),
                 scaler,
                 pca,
             },
@@ -147,6 +165,8 @@ impl Transform {
         ))
     }
     fn apply(&self, x: &[Row]) -> Result<Vec<Row>> {
+        let rows = self.features.as_ref().map(|f| f.transform(x)).transpose()?;
+        let x = rows.as_deref().unwrap_or(x);
         let z = if let Some(s) = &self.scaler {
             s.transform(x)?
         } else {
@@ -161,6 +181,12 @@ impl Transform {
 }
 
 impl Bundle {
+    pub(super) fn accepts_missing(&self) -> bool {
+        self.transform
+            .features
+            .as_ref()
+            .is_some_and(FeaturePipeline::accepts_missing)
+    }
     pub(super) fn fit_classifier(
         data: &Dataset<usize>,
         names: Vec<String>,
@@ -181,9 +207,20 @@ impl Bundle {
             )?),
             "tree" => Classifier::Tree(DecisionTreeClassifier::fit(x, y, Default::default())?),
             "bayes" => Classifier::Bayes(GaussianNB::fit(x, y)?),
-            "knn" => Classifier::Knn(KNeighborsClassifier::fit(x, y, 5)?),
+            "knn" => Classifier::Knn(KNeighborsClassifier::fit(
+                x,
+                y,
+                opts.parameter.unwrap_or(5.) as usize,
+            )?),
             "mlp" => Classifier::Mlp(network(x, y, names.len(), opts.seed)?),
-            "logistic" => Classifier::Logistic(LogisticRegression::fit(x, y, Default::default())?),
+            "logistic" => Classifier::Logistic(LogisticRegression::fit(
+                x,
+                y,
+                LogisticOptions {
+                    l2: opts.parameter.unwrap_or(1.),
+                    ..Default::default()
+                },
+            )?),
             "svm" | "svm-rbf" => {
                 let kernel = if opts.model == "svm" {
                     Kernel::Linear
@@ -197,10 +234,26 @@ impl Bundle {
                     y,
                     SvmOptions {
                         kernel,
+                        c: opts.parameter.unwrap_or(1.),
                         ..Default::default()
                     },
                 )?)
             }
+            "ada" => Classifier::Ada(AdaBoostClassifier::fit(x, y, 100, 0.7)?),
+            "extra" => Classifier::Extra(ExtraTreesClassifier::fit(
+                x,
+                y,
+                ForestOptions {
+                    seed: opts.seed,
+                    ..Default::default()
+                },
+            )?),
+            "hist" => Classifier::Boost(GradientBoostingClassifier::fit_histogram(
+                x,
+                y,
+                Default::default(),
+                32,
+            )?),
             "boost" => {
                 Classifier::Boost(GradientBoostingClassifier::fit(x, y, Default::default())?)
             }
@@ -219,13 +272,23 @@ impl Bundle {
         let (transform, x) = Transform::fit(data.features(), opts, columns)?;
         let y = data.targets();
         let estimator = match opts.model.as_str() {
+            "hist-reg" => Estimator::Boost(GradientBoostingRegressor::fit_histogram(
+                &x,
+                y,
+                Default::default(),
+                32,
+            )?),
             "boost-reg" => {
                 Estimator::Boost(GradientBoostingRegressor::fit(&x, y, Default::default())?)
             }
             _ => Estimator::Linear(LinearRegression::ridge(
                 &x,
                 y,
-                if opts.model == "ridge" { 1. } else { 0. },
+                if opts.model == "ridge" {
+                    opts.parameter.unwrap_or(1.)
+                } else {
+                    0.
+                },
             )?),
         };
         Ok(Self {
@@ -262,6 +325,8 @@ impl Bundle {
             Estimator::Linear(m) => Ok(Output::Values(m.predict(x)?)),
             Estimator::Boost(m) => Ok(Output::Values(m.predict(x)?)),
             Estimator::Classification { model, names } => Ok(Output::Labels(match model {
+                Classifier::Ada(m) => m.predict(x)?,
+                Classifier::Extra(m) => m.predict(x)?,
                 Classifier::Forest(m) => m.predict(x)?,
                 Classifier::Tree(m) => m.predict(x)?,
                 Classifier::Bayes(m) => m.predict(x)?,

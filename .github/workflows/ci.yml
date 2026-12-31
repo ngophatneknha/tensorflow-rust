@@ -57,13 +57,17 @@ jobs:
           suffix=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
           cp "target/release/tf-tabular$suffix" preview/
-          cp LICENSE crates/tf-ml/data/NOTICE.md docs/07-tabular.md docs/08-stage2.md preview/
+          cargo run --locked --offline -p tf-ml --example pipeline_search
+          cp LICENSE crates/tf-ml/data/NOTICE.md docs/07-tabular.md docs/08-stage2.md docs/09-pipelines.md preview/
           cd preview
           "./tf-tabular$suffix"
           "./tf-tabular$suffix" --model mlp
           printf '5.1,3.5,1.4,0.2\n' > features.csv
           "./tf-tabular$suffix" --model logistic --pca 2 --save ../snapshot.json
           prediction=$("./tf-tabular$suffix" --load ../snapshot.json --csv features.csv)
+          test "$prediction" = "Iris-setosa"
+          "./tf-tabular$suffix" --model logistic --degree 2 --grid 0.1,1,10 --folds 5 --save ../pipeline.json
+          prediction=$("./tf-tabular$suffix" --load ../pipeline.json --csv features.csv)
           test "$prediction" = "Iris-setosa"
           tar -czf ../tf-tabular.tar.gz *
       - name: Retain the native executable and notices

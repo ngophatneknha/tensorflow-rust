@@ -17,6 +17,7 @@
 | [06-quality.md](06-quality.md) | Giới hạn số học, các trường hợp đối chiếu với TensorFlow và cách kiểm tra bản đóng gói | Trước khi phát hành hoặc sửa phép toán |
 | [07-tabular.md](07-tabular.md) | Dùng Rust để chia tập, chuẩn hóa, huấn luyện và đánh giá dữ liệu bảng | Chạy thử, làm việc với CSV hoặc dùng API trong ứng dụng riêng |
 | [08-stage2.md](08-stage2.md) | Logistic Regression, SVM, PCA và Gradient Boosting | Lưu mô hình, dự đoán trên dữ liệu mới và kiểm tra kết quả từng thuật toán |
+| [09-pipelines.md](09-pipelines.md) | Pipeline, tạo đặc trưng và tìm tham số | Xử lý ô trống, mã danh mục, chọn mô hình, phân cụm và đo hiệu năng |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Quy trình cài đặt môi trường, lệnh build/test Rust & Python (`maturin`), chuẩn kiểm chứng đạo hàm và checklist trước khi push | Dùng hàng ngày khi phát triển & test |
 
 ---

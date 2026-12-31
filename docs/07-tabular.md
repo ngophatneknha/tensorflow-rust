@@ -24,7 +24,9 @@ Lệnh đầu dùng Random Forest gồm 100 cây. Lệnh thứ hai dùng mạng 
 
 ## Dùng tệp riêng
 
-Mỗi dòng chứa các đặc trưng số hữu hạn, phân cách bằng dấu phẩy. Cột cuối là nhãn hoặc giá trị cần dự đoán. Tệp UTF-8 có thể có tiêu đề khi truyền `--header`. Bỏ qua dòng trống và dòng bắt đầu bằng `#`. Bộ đọc đơn giản này không xử lý trường có dấu phẩy trong ngoặc kép, dữ liệu thiếu hoặc biến phân loại ở cột đầu vào.
+Để điền ô trống, mã hóa cột danh mục dạng số hoặc chọn tham số theo từng lượt chia, xem [hướng dẫn Pipeline](09-pipelines.md).
+
+Mỗi dòng chứa các đặc trưng số hữu hạn, phân cách bằng dấu phẩy. Cột cuối là nhãn hoặc giá trị cần dự đoán. Tệp UTF-8 có thể có tiêu đề khi truyền `--header`. Bỏ qua dòng trống và dòng bắt đầu bằng `#`. Bộ đọc đơn giản này không xử lý trường có dấu phẩy trong ngoặc kép. Mặc định mọi đặc trưng phải có giá trị số hữu hạn.
 
 Lưu ví dụ sau thành `data.csv`.
 
@@ -60,6 +62,8 @@ Ví dụ tổng hợp này tuân theo công thức `score = 10 + 2 * hours + 2 *
 | `boost` | Nhãn | Mỗi vòng học một cây cho từng lớp |
 | `boost-reg` | Số thực | Học cây trên phần dư của vòng trước |
 | `pca` | Không có cột đích | Chiếu các hàng lên `--pca K` trục, mặc định 2 |
+| `ada`, `extra`, `hist` | Nhãn | AdaBoost, Extra Trees hoặc Gradient Boosting theo histogram |
+| `hist-reg` | Số thực | Hồi quy Gradient Boosting theo histogram |
 | `linear` | Số thực | Hồi quy bình phương tối thiểu bằng phân rã QR |
 | `ridge` | Số thực | Hồi quy Ridge với alpha bằng 1, không phạt hệ số chặn |
 

@@ -57,6 +57,20 @@ scaler, PCA axes, classifier and label names. For your own data, omit the target
 at prediction time and keep feature names and order unchanged.
 See [model formats and validation in Vietnamese](docs/08-stage2.md).
 
+## Tune a pipeline without touching the holdout
+
+```sh
+cargo run --locked -p tf-ml --example pipeline_search
+cargo run --locked -p tf-rs --bin tf-tabular -- --model logistic --degree 2 --grid 0.1,1,10 --folds 5
+```
+
+The example searches over polynomial degree and L2. The CLI fixes the
+degree and compares three L2 values. Both reserve 30 Iris rows up front,
+fit preprocessing inside each fold, then refit the winner on the other
+120 rows. Use `--trials 2` to sample two candidates without replacement.
+See the [Vietnamese pipeline guide](docs/09-pipelines.md) for missing
+values, one-hot encoding, model selection and a runnable CSV example.
+
 ## Use the Rust API
 
 To reuse a fitted classifier in a Rust application, add
@@ -160,7 +174,9 @@ run both CNN examples.
 
 | Area | Available | Current limits |
 |---|---|---|
-| Tabular ML | Logistic regression, linear and RBF SVM, gradient boosting, trees, forests, k-NN, Gaussian naive Bayes, linear and ridge regression, k-means, PCA, scaling, cross-validation and JSON snapshots | Dense finite f64 features in memory. The CLI evaluates one split per supervised run. Files up to 128 MiB. |
+| Tabular ML | Logistic regression, linear and RBF SVM, gradient and histogram boosting, AdaBoost, trees, forests, Extra Trees, k-NN, Gaussian naive Bayes, linear and ridge regression | Dense numeric rows in memory. Supervised CLI runs reserve a separate holdout. |
+| Feature pipelines | Imputation, numeric one-hot encoding, polynomial features, scaling, PCA, stratified folds, grid and randomized search, JSON snapshots | Missing values require explicit imputation. Snapshots up to 128 MiB. |
+| Clustering | k-means, DBSCAN, agglomerative linkage and diagonal Gaussian mixtures | Rust API. Dense linkage is for small datasets. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |

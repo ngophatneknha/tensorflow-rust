@@ -62,6 +62,7 @@ struct Training<'a> {
     n_classes: usize,
     options: TreeOptions,
     n_features: usize,
+    random_threshold: bool,
 }
 
 impl Training<'_> {
@@ -87,6 +88,44 @@ impl Training<'_> {
             // Skip constant features until at least one valid split is found.
             if rank >= self.n_features && best.is_some() {
                 break;
+            }
+            if self.random_threshold {
+                let (lo, hi) = rows
+                    .iter()
+                    .map(|&i| self.x[i][j])
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                        (a.min(v), b.max(v))
+                    });
+                if lo == hi {
+                    continue;
+                }
+                let r = rng.next_f32() as f64;
+                let cut = (1. - r) * lo + r * hi;
+                let cut = if cut >= hi || cut < lo { lo } else { cut };
+                let mut size = 0;
+                let mut left = vec![0usize; self.n_classes];
+                for &i in &rows {
+                    if self.x[i][j] <= cut {
+                        size += 1;
+                        left[self.y[i]] += 1;
+                    }
+                }
+                if size < min || n - size < min {
+                    continue;
+                }
+                let score = counts
+                    .iter()
+                    .zip(&left)
+                    .map(|(&c, &l)| {
+                        (l as f64).powi(2) / size as f64
+                            + ((c - l) as f64).powi(2) / (n - size) as f64
+                    })
+                    .sum();
+                if score > best_score {
+                    best_score = score;
+                    best = Some((j, cut));
+                }
+                continue;
             }
             rows.sort_unstable_by(|&a, &b| self.x[a][j].total_cmp(&self.x[b][j]));
             let mut left = vec![0usize; self.n_classes];
@@ -148,6 +187,7 @@ impl DecisionTreeClassifier {
             n_classes: labels.len(),
             options,
             n_features,
+            random_threshold: false,
         };
         let root = train.grow((0..x.len()).collect(), 0, &mut Rng::from_seed(0));
         Ok(Self {
@@ -202,6 +242,9 @@ pub struct RandomForestClassifier {
 impl RandomForestClassifier {
     /// Bootstrap n rows per tree. Seeds and result order are independent of scheduling.
     pub fn fit(x: &[Row], y: &[usize], options: ForestOptions) -> Result<Self> {
+        Self::train(x, y, options, false)
+    }
+    fn train(x: &[Row], y: &[usize], options: ForestOptions, extra: bool) -> Result<Self> {
         paired(x, y)?;
         options.tree.validate()?;
         let n_features = width(x)?;
@@ -218,6 +261,7 @@ impl RandomForestClassifier {
             n_classes: labels.len(),
             options: options.tree,
             n_features: m,
+            random_threshold: extra,
         };
         let mut rng = Rng::from_seed(options.seed);
         let seeds = (0..options.trees)
@@ -227,7 +271,11 @@ impl RandomForestClassifier {
             .into_par_iter()
             .map(|seed| {
                 let mut rng = Rng::from_seed(seed);
-                let rows = (0..x.len()).map(|_| rng.gen_range(x.len())).collect();
+                let rows = if extra {
+                    (0..x.len()).collect()
+                } else {
+                    (0..x.len()).map(|_| rng.gen_range(x.len())).collect()
+                };
                 train.grow(rows, 0, &mut rng)
             })
             .collect();
@@ -308,4 +356,31 @@ checked_model!(RandomForestClassifier, |m| {
                 .all(|t| t.valid(m.n_features, m.labels.len(), 0)),
     )?;
     Ok(m.n_features)
+});
+
+/// Extremely randomized trees. All rows are used and each sampled feature
+/// proposes one uniform threshold in its observed range at each node.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct ExtraTreesClassifier {
+    forest: RandomForestClassifier,
+}
+impl ExtraTreesClassifier {
+    pub fn fit(x: &[Row], y: &[usize], options: ForestOptions) -> Result<Self> {
+        Ok(Self {
+            forest: RandomForestClassifier::train(x, y, options, true)?,
+        })
+    }
+    pub fn classes(&self) -> &[usize] {
+        self.forest.classes()
+    }
+    pub fn predict_proba(&self, x: &[Row]) -> Result<Vec<Row>> {
+        self.forest.predict_proba(x)
+    }
+    pub fn predict(&self, x: &[Row]) -> Result<Vec<usize>> {
+        self.forest.predict(x)
+    }
+}
+checked_model!(ExtraTreesClassifier, |m| {
+    crate::ModelFile::input_width(&m.forest)
 });
