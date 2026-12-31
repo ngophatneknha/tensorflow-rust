@@ -1,5 +1,9 @@
 # Huấn luyện và sinh văn bản trên CPU bằng Rust
 
+Hướng dẫn dưới đây dùng chế độ mặc định `dense`. Xem thêm
+[SIMD và WGPU](12-acceleration.md) để chạy Flash Attention trên CPU
+hoặc dùng GPU cho các phép nhân ma trận và attention ở lượt tính tiến.
+
 `tf-text` học cách dự đoán token tiếp theo. Bạn có thể thử ngay với sáu câu
 tiếng Việt hoặc tự cung cấp tệp UTF-8. Toàn bộ quá trình từ đọc dữ liệu, học
 BPE, tính gradient đến sinh câu dùng Rust. Ví dụ nhỏ này chủ yếu học lại các

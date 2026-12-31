@@ -146,6 +146,10 @@ impl LanguageTrainer {
     pub fn tokenizer(&self) -> &Bpe {
         &self.tokenizer
     }
+    /// Runtime selection is intentionally independent of checkpoints.
+    pub fn set_acceleration(&mut self, device: Option<tf_core::Device>) -> Result<()> {
+        self.model.set_acceleration(device)
+    }
     pub fn model(&self) -> &DecoderOnlyTransformer {
         &self.model
     }

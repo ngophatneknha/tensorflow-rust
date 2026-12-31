@@ -3,7 +3,7 @@ use crate::{sequence::*, Activation, Dense, Embedding, Initializer, Layer, Model
 use serde::{Deserialize, Serialize};
 use tf_autograd::{TrackedTensor as T, Variable};
 use tf_core::{
-    Result,
+    Device, Result,
     SliceArg::{Ellipsis, Index},
     Tensor,
 };
@@ -135,14 +135,16 @@ impl Block {
         x: &T,
         heads: usize,
         rotary: &Rotary,
-        mask: &Tensor,
+        mask: Option<&Tensor>,
+        device: Device,
         cache: Option<&mut Option<(Tensor, Tensor)>>,
     ) -> Result<T> {
         let (b, t, d) = (x.dims()[0], x.dims()[1], x.dims()[2]);
         let normalized = rms(x, &self.attn_scale)?;
+        // All block projections are linear and bias-free.
+        let project = |h: &T, l: &Dense| h.matmul_on(&l.kernel.read(), device);
         let split = |linear: &Dense| {
-            linear
-                .call(&normalized, false)?
+            project(&normalized, linear)?
                 .reshape(&[b as isize, t as isize, heads as isize, (d / heads) as isize])?
                 .permute(&[0, 2, 1, 3])
         };
@@ -156,19 +158,23 @@ impl Block {
             }
             *slot = Some((key.tensor().clone(), value.tensor().clone()));
         }
-        let scores = query
-            .matmul(&key.transpose_axes(-1, -2)?)?
-            .div_scalar(((d / heads) as f32).sqrt())?;
-        let weights =
-            T::where_cond(mask, &scores, &Tensor::scalar(f32::NEG_INFINITY).into())?.softmax(-1)?;
-        let merged = weights
-            .matmul(&value)?
+        let attended = if let Some(mask) = mask {
+            let scores = query
+                .matmul(&key.transpose_axes(-1, -2)?)?
+                .div_scalar(((d / heads) as f32).sqrt())?;
+            let weights = T::where_cond(mask, &scores, &Tensor::scalar(f32::NEG_INFINITY).into())?
+                .softmax(-1)?;
+            weights.matmul(&value)?
+        } else {
+            query.flash_attention(&key, &value, true, device)?
+        };
+        let merged = attended
             .permute(&[0, 2, 1, 3])?
             .reshape(&[b as isize, t as isize, d as isize])?;
-        let h = x.add(&self.out.call(&merged, false)?)?;
+        let h = x.add(&project(&merged, &self.out)?)?;
         let y = rms(&h, &self.ff_scale)?;
-        let ff = swiglu(&self.gate.call(&y, false)?, &self.up.call(&y, false)?)?;
-        h.add(&self.down.call(&ff, false)?)
+        let ff = swiglu(&project(&y, &self.gate)?, &project(&y, &self.up)?)?;
+        h.add(&project(&ff, &self.down)?)
     }
 }
 
@@ -176,6 +182,7 @@ pub struct DecoderOnlyTransformer {
     config: DecoderConfig,
     embedding: Embedding,
     blocks: Vec<Block>,
+    acceleration: Option<Device>,
     scale: Variable,
 }
 
@@ -190,10 +197,23 @@ impl DecoderOnlyTransformer {
         config.parameters()?;
         Ok(Self {
             config,
+            acceleration: None,
             embedding: Embedding::new(config.vocab_size, config.width)?,
             blocks: (0..config.depth).map(|i| Block::new(config, i)).collect(),
             scale: Variable::named(Tensor::ones([config.width]), "final_norm", true),
         })
+    }
+    /// Select tiled first-order attention and the device for forward matrix products.
+    /// Pass None to restore dense CPU attention (including higher derivatives).
+    pub fn set_acceleration(&mut self, device: Option<Device>) -> Result<()> {
+        if let Some(dev) = device {
+            if dev.is_gpu() && self.config.width / self.config.heads > 128 {
+                return Err(invalid("flash head width exceeds 128"));
+            }
+            tf_core::backend::backend_for(dev)?;
+        }
+        self.acceleration = device;
+        Ok(())
     }
     pub fn config(&self) -> DecoderConfig {
         self.config
@@ -215,12 +235,17 @@ impl DecoderOnlyTransformer {
         matrix(b * t, c.heads.saturating_mul(total))?;
         let mut x = self.embedding.call(&ids.clone().into(), false)?;
         let rotary = Rotary::new(offset, t, c.width / c.heads)?;
-        let mask = Tensor::from_vec_bool(
-            (0..t)
-                .flat_map(|i| (0..total).map(move |j| j <= offset + i))
-                .collect(),
-            [1, 1, t, total],
-        )?;
+        let device = self.acceleration.unwrap_or(Device::Cpu);
+        let mask = if self.acceleration.is_some() {
+            None
+        } else {
+            Some(Tensor::from_vec_bool(
+                (0..t)
+                    .flat_map(|i| (0..total).map(move |j| j <= offset + i))
+                    .collect(),
+                [1, 1, t, total],
+            )?)
+        };
         if let Some(kv) = cache.as_mut() {
             kv.layers.resize(c.depth, None);
         }
@@ -229,14 +254,15 @@ impl DecoderOnlyTransformer {
                 &x,
                 c.heads,
                 &rotary,
-                &mask,
+                mask.as_ref(),
+                device,
                 cache.as_mut().map(|kv| &mut kv.layers[i]),
             )?;
         }
         if let Some(kv) = cache {
             kv.len = total;
         }
-        self.embedding.project(&rms(&x, &self.scale)?)
+        rms(&x, &self.scale)?.matmul_on(&self.embedding.weight.read().transpose_axes(0, 1)?, device)
     }
 }
 impl Model for DecoderOnlyTransformer {

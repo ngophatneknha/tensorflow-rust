@@ -132,6 +132,28 @@ Each native CI job publishes a `tf-text` archive with a trained `demo.json`,
 evaluation text, executable and [Vietnamese guide](docs/11-language.md).
 Use `--help` for sampling controls. All steps run locally on CPU.
 
+## Accelerate matrix products and attention
+
+```sh
+cargo build --release --locked -p tf-rs --features wgpu --bins
+./target/release/tf-accelerate --list
+./target/release/tf-accelerate --size 512 --runs 9
+./target/release/tf-accelerate --size 512 --runs 9 --gpu 0
+./target/release/tf-text --device gpu:0 --load garden.json --prompt "Sáng nay"
+```
+
+Choose an adapter index from the list. Without the optional feature, the
+CPU still uses runtime SIMD and supports tiled attention via `tf-text --device cpu`.
+The default `dense` path supports higher derivatives. The accelerated decoder
+uses f32 matrix products and tiled online softmax in the forward pass.
+WGPU executes embedded WGSL kernels via native graphics drivers. Tensors,
+backward passes and optimizer state stay on the CPU. Transfers and readback
+are included in timings, so small inputs can be faster on CPU.
+
+CI publishes `tf-accelerate` bundles with both executables and a trained
+`demo.json`. See the [Vietnamese acceleration guide](docs/12-acceleration.md)
+for supported shapes, device selection and numerical tests.
+
 ## Try the residual CNN
 
 Run this command from the repository root.
@@ -214,10 +236,11 @@ run both CNN examples.
 | Tabular ML | Logistic regression, linear and RBF SVM, gradient and histogram boosting, AdaBoost, trees, forests, Extra Trees, k-NN, Gaussian naive Bayes, linear and ridge regression | Dense numeric rows in memory. Supervised CLI runs reserve a separate holdout. |
 | Feature pipelines | Imputation, numeric one-hot encoding, polynomial features, scaling, PCA, stratified folds, grid and randomized search, JSON snapshots | Missing values require explicit imputation. Snapshots up to 128 MiB. |
 | Clustering | k-means, DBSCAN, agglomerative linkage and diagonal Gaussian mixtures | Rust API. Dense linkage is for small datasets. |
-| Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
+| Acceleration | SIMD, blocked MatMul, Flash Attention and optional WGPU | Host-backed f32 forward kernels. GPU attention head width up to 128. First-order CPU backward for flash. |
+| Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU by default. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |
-| Text | Byte BPE, WordPiece with a supplied vocabulary, tied embeddings, causal Transformer, KV cache, sampling, AdamW resume | CPU f32, right padding, 64 input tokens in the CLI demo. |
+| Text | Byte BPE, WordPiece with a supplied vocabulary, tied embeddings, causal Transformer, KV cache, sampling, AdamW resume | f32, right padding, 64 input tokens in the CLI demo. |
 | Sequences | LSTM, reset-after GRU, multi-head attention, Transformer encoder and encoder-decoder | Rust API, dense f32 inputs, quadratic attention memory. |
 | Training | SGD, Adam, AdamW, RMSprop, warmup and cosine decay, validation early stopping, bounded prefetch, TensorBoard | JSON checkpoints save model weights and BatchNorm moving statistics. Recreate the same architecture and optimizer separately. |
 | Graphs | Rust DAG executor, constant folding and reachability pruning | No automatic tracing, GPU backend, SavedModel import or TensorFlow checkpoint interchange. |

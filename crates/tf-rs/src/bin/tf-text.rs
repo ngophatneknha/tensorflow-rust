@@ -1,4 +1,4 @@
-//! Train, resume and sample a small CPU language model.
+//! Train, resume and sample a small language model.
 #![forbid(unsafe_code)]
 use std::{env, fs, path::Path, process::ExitCode};
 use tf_rs::{keras::*, set_global_seed};
@@ -11,6 +11,7 @@ Mùa hè ve hát trên cành.
 Mùa thu lá vàng rơi bên hồ.";
 const HELP: &str = "tf-text [--train FILE | --demo | --load FILE] [OPTIONS]
 Default: fit a tiny Vietnamese corpus and continue the prompt.
+  --device MODE         dense (default), cpu (flash), gpu:N (WGPU forward)
   --train FILE          UTF-8 text, one document per line
   --steps N             Full-corpus AdamW updates (default 60)
   --save FILE           Write a new training checkpoint
@@ -32,6 +33,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (mut train, mut load, mut resume, mut save, mut eval, mut prompt) =
         (None, None, None, None, None, None);
     let mut steps: Option<usize> = None;
+    let mut device = None;
     let mut sampling = Sampling::default();
     let mut seen = std::collections::HashSet::new();
     while let Some(key) = args.next() {
@@ -49,6 +51,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .next()
             .ok_or_else(|| format!("missing value for {key}"))?;
         match key.as_str() {
+            "--device" => {
+                device = match value.as_str() {
+                    "dense" => None,
+                    "cpu" => Some(tf_rs::Device::Cpu),
+                    s => Some(tf_rs::Device::Gpu(
+                        s.strip_prefix("gpu:")
+                            .ok_or("expected dense, cpu or gpu:N")?
+                            .parse()?,
+                    )),
+                }
+            }
             "--train" => train = Some(value),
             "--eval" => eval = Some(value),
             "--load" => load = Some(value),
@@ -104,6 +117,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         LanguageTrainer::new(bpe, config, 0.015, 1.)?
     };
+    trainer.set_acceleration(device)?;
     let context = trainer.model().config().max_seq_len;
     if trainer.tokenizer().encode(prompt).len() >= context {
         return Err("prompt too long".into());

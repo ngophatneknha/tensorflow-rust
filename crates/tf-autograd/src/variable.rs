@@ -342,7 +342,34 @@ impl TrackedTensor {
     }
 
     pub fn matmul(&self, other: &TrackedTensor) -> Result<TrackedTensor> {
-        let out = self.data.matmul(&other.data)?;
+        self.matmul_on(other, tf_core::Device::Cpu)
+    }
+
+    /// Tiled attention with a memory-linear first-order CPU backward pass.
+    /// Use the dense operations for higher-order derivatives.
+    pub fn flash_attention(
+        &self,
+        k: &Self,
+        v: &Self,
+        causal: bool,
+        device: tf_core::Device,
+    ) -> Result<Self> {
+        let y = tf_core::flash_attention(&self.data, &k.data, &v.data, causal, device)?;
+        let saved = (self.data.clone(), k.data.clone(), v.data.clone(), y.clone());
+        Ok(Self::custom_gradient(
+            &[self, k, v],
+            y,
+            Arc::new(move |dy| {
+                let (q, k, v, y) = &saved;
+                let grads = tf_core::flash_attention_backward(q, k, v, y, dy.tensor(), causal)?;
+                Ok(grads.into_iter().map(Self::constant).collect())
+            }),
+        ))
+    }
+
+    /// Dispatch the forward product explicitly. Backward uses host tensors.
+    pub fn matmul_on(&self, other: &Self, device: tf_core::Device) -> Result<Self> {
+        let out = self.data.matmul_on(&other.data, device)?;
         Ok(TrackedTensor::from_op(
             out,
             BackwardOp::MatMul {

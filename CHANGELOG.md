@@ -4,6 +4,12 @@
 
 ### Native Rust
 
+- Dispatch CPU f32 matrix multiplication to safe SIMD microkernels, with
+  packed right-hand panels for large products and scalar tail handling.
+- Add optional WGPU matrix products and tiled attention, first-order
+  attention gradients, decoder device selection and the `tf-accelerate`
+  tool for device discovery, numerical checks and end-to-end timings.
+
 - Add byte-level BPE, vocabulary-based WordPiece, differentiable embeddings
   and a decoder-only Transformer with tied output weights, RoPE, RMSNorm and SwiGLU.
 - Train on right-padded token batches with accumulated, globally clipped gradients.
