@@ -38,6 +38,10 @@ def main():
         metadata = BytesParser().parsebytes(
             wheel.read(next(n for n in names if n.endswith("/METADATA")))
         )
+        if metadata["Name"] != "tensorflow-rs" or not metadata["Version"]:
+            raise SystemExit("Unexpected distribution name or missing version")
+        if metadata["License-Expression"] != "Apache-2.0":
+            raise SystemExit("Expected an Apache-2.0 license expression")
         if not metadata["Project-URL"] or not metadata.get_payload():
             raise SystemExit("Missing project links or package description")
     if sys.prefix == sys.base_prefix:
@@ -53,6 +57,25 @@ def main():
             "--no-deps",
             "--force-reinstall",
             str(wheels[0]),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            *python,
+            "-c",
+            """
+import sys
+from importlib.metadata import version
+from pathlib import Path
+
+import tensorflow_rs as tf
+
+assert version("tensorflow-rs") == sys.argv[1]
+assert Path(tf.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+print("Testing", tf.__file__)
+""",
+            metadata["Version"],
         ],
         check=True,
     )

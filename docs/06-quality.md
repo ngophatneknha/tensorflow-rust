@@ -14,6 +14,12 @@
 
 Ví dụ nhãn `[0, 1]` và dự đoán `[[0.1], [0.9]]` có MSE xấp xỉ **0,01**. Nếu tự trừ hai tensor bằng toán tử thông thường, broadcast vẫn hợp lệ và tạo ra ma trận 2 × 2. Hàm loss căn chỉnh hai shape trước khi trừ.
 
+## Dữ liệu và trọng số
+
+Với Python, dùng `tf.constant([2**53 + 1], dtype="int64")` để giữ nguyên số nguyên lớn. Cả `item()` và `to_list()` trả về số nguyên Python. Phép cộng, trừ, nhân và chia giữa hai tensor nguyên kiểm tra tràn số. Phép chia nguyên bỏ phần thập phân về phía 0. Khi cần thương thực, hãy chuyển cả hai toán hạng sang kiểu thực trước khi chia. Không suy rộng quy tắc này sang phép nhân ma trận, reduction hay phép toán trộn số nguyên với số thực.
+
+Tệp trọng số JSON phiên bản 1 lưu giá trị dưới dạng float32. Dựng lại mô hình theo cùng thứ tự và tên lớp khi nạp. Biến có tên tự sinh dạng `Variable:<số>` được ghép theo vị trí. Thư viện kiểm tra toàn bộ tệp trước khi thay đổi trọng số. Nếu giá trị chứa NaN hoặc vô cực, thao tác lưu trả lỗi và giữ lại bản trước. Thư mục đích cần cho phép tạo và đổi tên tệp tạm.
+
 ## Các phép kiểm tra độc lập
 
 - [contracts.rs](../crates/tf-rs/tests/contracts.rs) kiểm tra lỗi đầu vào, batch rỗng, gradient ở logits cực trị, biến dùng chung và vòng đời tape.
@@ -35,6 +41,8 @@ Nếu môi trường đã có TensorFlow 2.20.0 và NumPy, chỉ cần chạy l�
 Năm trường hợp đầu đối chiếu giá trị và gradient của nhân ma trận theo batch có broadcast, softmax trên trục giữa kèm mean, cắt rồi ghép lặp, điểm attention và nhánh residual. Mỗi đầu ra nhận trọng số khác nhau để phát hiện sai thứ tự phần tử. Dùng `rtol=2e-5` và `atol=2e-6` cho float32. Trường hợp thứ sáu so sánh loss và trọng số sau một bước SGD với logits từ −1000 đến 1000, sai số tuyệt đối của trọng số tối đa `1e-6`.
 
 ## Trước khi phát hành
+
+Mỗi lần chạy GitHub Actions thành công giữ lại các wheel theo hệ điều hành và phiên bản Python trong 14 ngày. Trong mục **Actions**, chọn lần chạy ứng với commit đang xem rồi mở **Artifacts**. Đối chiếu tag Python và kiến trúc trong tên wheel với máy đang dùng. Khi thử bản do chính bạn dựng hoặc đã xem xét mã nguồn, giải nén một gói wheel vào thư mục trống rồi chạy `python scripts/check_wheel.py <thư-mục>` trong môi trường ảo riêng. Gói `python-sources` chứa mã nguồn để dựng lại phần mở rộng Python.
 
 - Chạy lại [CI](../.github/workflows/ci.yml) trên commit dự kiến phát hành. Xem kết quả từng môi trường, đặc biệt khi đổi PyO3, Python hoặc phiên bản Rust.
 - Dùng [check_wheel.py](../scripts/check_wheel.py) trong môi trường ảo riêng. Lệnh kiểm tra metadata, giấy phép, chữ ký kiểu, file cache và hai bộ kiểm thử sau cài đặt.

@@ -1,6 +1,6 @@
 # Tài liệu Kỹ thuật — `tensorflow-rust`
 
-Chào mừng bạn đến với bộ tài liệu phát triển của **`tensorflow-rust`** (`tf-rs` / `tensorflow_rs`). Bộ tài liệu này được biên soạn để giúp bạn nắm vững toàn bộ kiến trúc hiện có và tự tin triển khai tiếp các giai đoạn nâng cao (Milestone 3, 4, 5).
+Để chạy thử, bắt đầu với [mô hình CNN bằng Rust và Python](05-functional-training.md). Nếu cần kiểm chứng kết quả, xem [quy ước đầu vào và đối chiếu với TensorFlow](06-quality.md). Các phần thiết kế dài hạn mô tả đề xuất, có thể thay đổi khi triển khai.
 
 ---
 
@@ -22,7 +22,7 @@ Chào mừng bạn đến với bộ tài liệu phát triển của **`tensorfl
 ## Trạng thái các Milestone
 
 - [x] **Phase 1 — Core Foundation**: `Tensor`, broadcasting, `Backend` trait + `CpuBackend`, `GradientTape`, `Variable`, Keras `Sequential`, `tf-graph` IR, PyO3 bindings.
-- [x] **Milestone 2 — Production Tensor & Autodiff Core**: `BFCAllocator` + Copy-on-Write, Multi-DType (8 kiểu `f16`/`bf16`..`bool`), Fancy Slicing & `boolean_mask`, `einsum` có vi phân, Higher-Order `GradientTape`, `custom_gradient`, `jacobian`, Forward-Mode `DualTensor` JVP, Python PEP-3118 Buffer Protocol + giải phóng GIL.
+- [x] **Milestone 2 — Tensor & Autodiff Core**: `BFCAllocator` + Copy-on-Write, Multi-DType (8 kiểu `f16`/`bf16`..`bool`), Fancy Slicing & `boolean_mask`, `einsum` có vi phân, Higher-Order `GradientTape`, `custom_gradient`, `jacobian`, Forward-Mode `DualTensor` JVP, Python PEP-3118 Buffer Protocol + giải phóng GIL.
 - [ ] **Milestone 3 — Modern Deep Learning & Data Pipeline** đang triển khai. Đã có [Functional API, prefetch và TensorBoard](05-functional-training.md). Xem [03-milestone-guides.md#milestone-3](03-milestone-guides.md#1-milestone-3--modern-deep-learning--data-pipeline).
 - [ ] **Milestone 4 — GPU Acceleration & Graph Compiler**: Xem [03-milestone-guides.md#milestone-4](03-milestone-guides.md#2-milestone-4--gpu-acceleration--graph-compiler-mini-xla).
 - [ ] **Milestone 5 — Ecosystem, Quantization & Distributed**: Xem [03-milestone-guides.md#milestone-5](03-milestone-guides.md#3-milestone-5--ecosystem-quantization--distributed).

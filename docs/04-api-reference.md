@@ -27,7 +27,7 @@ Bảng tra cứu các API chính, gồm Functional API và huấn luyện nhiề
 | `t.expand_dims(0)?` / `t.squeeze(None)?` / `t.broadcast_to([4, 3])?` | `t[:, None]` | Chèn/xóa trục size 1 & broadcast view |
 | `t.slice(&[SliceArg::range(Some(1), Some(3), 1), SliceArg::range(None, None, -1), SliceArg::NewAxis])?` | `t[1:3, ::-1, None]`, `t[..., -1]` | Hỗ trợ chỉ số âm, bước nhảy âm, `Ellipsis`, `NewAxis` |
 | `t.boolean_mask(&mask)?` | `t[t > 3.0]` / `tf.boolean_mask(t, mask)` | Lọc phần tử theo mask boolean |
-| `Tensor::concat(&[&a, &b], 0)?` / `Tensor::stack(&[&a, &b], 0)?` | — | Ghép / xếp chồng tensor |
+| `Tensor::concat(&[&a, &b], 0)?` / `Tensor::stack(&[&a, &b], 0)?` | `tf.concat([a, b], axis=0)` | Ghép theo trục có sẵn. Rust còn hỗ trợ xếp chồng theo trục mới. |
 | `t.relu_inplace()?` / `sub_inplace` / `add_scalar_inplace` / `mul_scalar_inplace` | — | Copy-on-Write (`0` cấp phát khi `t.ref_count() == 1`) |
 
 ### Đại số tuyến tính, Einstein Summation & Spatial Ops

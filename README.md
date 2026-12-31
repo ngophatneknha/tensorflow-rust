@@ -6,7 +6,18 @@
 The Python package `tensorflow_rs` calls the same Rust implementation through PyO3.
 The API draws on TensorFlow and Keras. You can build and run the examples without installing TensorFlow.
 
-[Hướng dẫn tiếng Việt](docs/README.md) · [Residual CNN walkthrough](docs/05-functional-training.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
+[Hướng dẫn tiếng Việt](docs/README.md) · [Residual CNN walkthrough](docs/05-functional-training.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
+
+## Get the source
+
+```sh
+git clone https://github.com/ngophatneknha/tensorflow-rust.git
+cd tensorflow-rust
+```
+
+For a pull request, check out its branch before running the commands below.
+Use this checkout for both Rust and Python. These instructions build from local source.
+Check the repository URL before using packages with similar names.
 
 ## Try the residual CNN
 
@@ -16,6 +27,11 @@ Start with stable Rust and a native linker. Run these commands from the reposito
 cargo run --locked -p tf-rs --example residual_cnn
 cargo test --locked --workspace --exclude tf-python
 ```
+
+To use the library from a neighboring Rust project, add
+`tf-rs = { path = "../tensorflow-rust/crates/tf-rs" }` under `[dependencies]`
+in that project's `Cargo.toml`. Import it as `tf_rs`. The
+[crate documentation](crates/tf-rs/src/lib.rs) includes a scalar derivative example.
 
 The [Rust example](crates/tf-rs/examples/residual_cnn.rs) creates twelve 6 × 6 images,
 learns to distinguish vertical from horizontal lines, and repeats the predictions at lower
@@ -113,3 +129,5 @@ start with the [contributor guide](CONTRIBUTING.md) and [extension recipes](docs
 
 The [architecture notes](ARCHITECTURE.md) and [milestone designs](docs/03-milestone-guides.md)
 include proposals. The table above describes the implemented scope.
+
+See [how to report security issues privately](SECURITY.md) before sharing sensitive details.

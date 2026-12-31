@@ -1,5 +1,17 @@
 # Đóng góp cho tensorflow-rust
 
+## Quick start for contributors
+
+Issues and pull requests are welcome in English or Vietnamese. Start with a
+small failing example using synthetic data. Include shapes, dtypes, expected
+values and the command used to reproduce it. For a security report, follow
+[the private reporting instructions](SECURITY.md).
+
+The commands below run from the repository root. Rust-only work needs stable Rust
+and a native linker. For Python changes, activate a clean virtual environment
+before building the wheel. The verifier replaces the copy in that environment.
+Run the tests for the code you changed and describe any untested platforms in the PR.
+
 Bạn có thể gửi báo lỗi hoặc pull request bằng tiếng Việt hay tiếng Anh. Với lỗi tính toán, ví dụ nhỏ gồm đầu vào, phép tính, kết quả mong đợi và kết quả thực tế giúp người khác tái hiện nhanh nhất. Hãy thay dữ liệu riêng tư bằng dữ liệu tổng hợp trước khi đăng.
 
 ## Thiết lập
@@ -48,7 +60,7 @@ git diff --check
 
 Clippy với `--workspace` cần Python. Nếu chỉ cài Rust, thêm `--exclude tf-python` trước `--all-targets` và ghi rõ phạm vi đã chạy.
 
-[CI](.github/workflows/ci.yml) cấu hình kiểm tra trên Linux, Windows và macOS. Chạy thủ công workflow để bật thêm đối chiếu với TensorFlow. Xem [hướng dẫn kiểm chứng](docs/06-quality.md) để chạy riêng phần này.
+[CI](.github/workflows/ci.yml) kiểm tra trên Linux, Windows và macOS. Trên Ubuntu với Python 3.11, CI còn dựng lại wheel từ gói nguồn rồi đối chiếu trực tiếp với TensorFlow. Xem [hướng dẫn kiểm chứng](docs/06-quality.md) để chạy riêng phần này.
 
 ## Quy ước
 
