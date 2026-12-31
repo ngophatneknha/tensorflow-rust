@@ -19,7 +19,9 @@ Bạn có thể gửi báo lỗi hoặc pull request bằng tiếng Việt hay t
 Dùng Rust stable, trình liên kết phù hợp với hệ điều hành và Git. Nếu chỉ sửa phần Rust, có thể chạy các lệnh sau từ thư mục gốc mà không cần Python.
 
 ```sh
-cargo test --locked --workspace --exclude tf-python
+cargo test --locked --workspace
+cargo test --locked -p tf-ml
+cargo run --locked -p tf-rs --bin tf-tabular
 cargo test --locked -p tf-rs --test contracts
 cargo test --locked -p tf-rs --test numerics
 cargo run --locked -p tf-rs --example residual_cnn
@@ -58,7 +60,7 @@ pyright -p crates/tf-python
 git diff --check
 ```
 
-Clippy với `--workspace` cần Python. Nếu chỉ cài Rust, thêm `--exclude tf-python` trước `--all-targets` và ghi rõ phạm vi đã chạy.
+Với bản Rust mặc định, chỉ cần chạy Cargo và Git. Khi thay đổi phần Python, chạy thêm `cargo clippy --locked -p tf-python --features bindings --all-targets -- -D warnings`, Ruff và Pyright. Tính năng `extension-module` bật phần kết nối PyO3 khi dựng wheel.
 
 [CI](.github/workflows/ci.yml) kiểm tra trên Linux, Windows và macOS. Trên Ubuntu với Python 3.11, CI còn dựng lại wheel từ gói nguồn rồi đối chiếu trực tiếp với TensorFlow. Xem [hướng dẫn kiểm chứng](docs/06-quality.md) để chạy riêng phần này.
 

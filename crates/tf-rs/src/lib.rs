@@ -1,6 +1,7 @@
 //! # `tf-rs` (`tensorflow-rust`)
 //!
-//! A CPU tensor library with a TensorFlow-inspired API.
+//! Machine learning and deep learning on CPU in native Rust.
+//! - [`ml`]: tabular datasets, preprocessing, model selection, classification, regression and clustering
 //! - [`tf_core`]: Multi-DType `Tensor`, `BFCAllocator`, Copy-on-Write storage, fancy slicing, `einsum`, broadcasting, extensible `Backend` trait + multi-threaded CPU kernels
 //! - [`tf_autograd`]: Higher-order `GradientTape`, `Variable`, `custom_gradient`, `jacobian`, and forward-mode `DualTensor` / `forward_jvp`
 //! - [`tf_nn`] (re-exported as [`keras`]): `Dense`, `Conv2D`, `MaxPool2D`, `Flatten`, `Dropout`, `LayerNorm`, `Sequential`, `FunctionalModel`, losses, and `SGD`/`Adam`/`RMSprop` optimizers
@@ -21,6 +22,8 @@
 //! # Ok(())
 //! # }
 //! ```
+
+pub use tf_ml as ml;
 
 pub use tf_autograd::{
     forward_jvp, CustomVjpFn, DualTensor, GradientTape, TensorId, TrackedTensor, Variable,

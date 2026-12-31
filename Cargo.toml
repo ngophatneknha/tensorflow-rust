@@ -5,6 +5,7 @@ members = [
     "crates/tf-autograd",
     "crates/tf-nn",
     "crates/tf-graph",
+    "crates/tf-ml",
     "crates/tf-rs",
     "crates/tf-python",
 ]
@@ -13,6 +14,7 @@ default-members = [
     "crates/tf-autograd",
     "crates/tf-nn",
     "crates/tf-graph",
+    "crates/tf-ml",
     "crates/tf-rs",
 ]
 
@@ -31,3 +33,4 @@ tf-core = { path = "crates/tf-core" }
 tf-autograd = { path = "crates/tf-autograd" }
 tf-nn = { path = "crates/tf-nn" }
 tf-graph = { path = "crates/tf-graph" }
+tf-ml = { path = "crates/tf-ml" }

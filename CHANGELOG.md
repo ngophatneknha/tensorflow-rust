@@ -2,6 +2,14 @@
 
 ## Unreleased · 0.1 preview
 
+### Native Rust
+
+- Train and evaluate tabular models using `tf_rs::ml` or the offline
+  `tf-tabular` executable. Use the bundled Iris data or a numeric CSV.
+- Cargo's default workspace build and test suite work without Python.
+  For direct work on the optional PyO3 crate, enable the `bindings` feature.
+  The Python package build selects `extension-module` automatically.
+
 ### Training and differentiation
 
 - Build graphs with shared layers, branches and several inputs and outputs in Rust

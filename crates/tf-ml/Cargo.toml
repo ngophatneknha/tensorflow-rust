@@ -1,0 +1,11 @@
+[package]
+name = "tf-ml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Classical machine learning for tabular data in native Rust"
+
+[dependencies]
+tf-core.workspace = true
+rayon.workspace = true

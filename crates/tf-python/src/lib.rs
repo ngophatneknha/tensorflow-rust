@@ -1,3 +1,5 @@
+#![cfg(feature = "bindings")]
+
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;

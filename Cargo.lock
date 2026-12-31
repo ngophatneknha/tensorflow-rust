@@ -302,6 +302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tf-ml"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "tf-core",
+]
+
+[[package]]
 name = "tf-nn"
 version = "0.1.0"
 dependencies = [
@@ -328,6 +336,7 @@ dependencies = [
  "tf-autograd",
  "tf-core",
  "tf-graph",
+ "tf-ml",
  "tf-nn",
 ]
 

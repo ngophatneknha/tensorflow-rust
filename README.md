@@ -1,12 +1,22 @@
 # tensorflow-rust
 
-**Train a small neural network on CPU and follow its gradients all the way down to the Rust kernels.**
+**Train a random forest or a neural network in Rust, from the same dataset, on your CPU.**
 
-`tf-rs` is an independent, experimental library for tensors and automatic differentiation.
-The Python package `tensorflow_rs` calls the same Rust implementation through PyO3.
-The API draws on TensorFlow and Keras. You can build and run the examples without installing TensorFlow.
+`tf-rs` is an independent, experimental Rust library for tabular machine learning,
+tensors and automatic differentiation. Training, prediction and evaluation run in
+Rust. The default build needs a stable Rust toolchain and a native linker.
+Python, TensorFlow and scikit-learn are optional tools for interoperability or comparison.
 
-[Hướng dẫn tiếng Việt](docs/README.md) · [Residual CNN walkthrough](docs/05-functional-training.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
+[Hướng dẫn tiếng Việt](docs/README.md) · [Dữ liệu bảng và CSV](docs/07-tabular.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
+
+## Try a prebuilt executable
+
+Open a trusted, successful [CI run](https://github.com/ngophatneknha/tensorflow-rust/actions/workflows/ci.yml)
+and download the `tf-tabular` artifact for your OS and CPU. Extract the ZIP,
+then extract `tf-tabular.tar.gz`. In a terminal in that directory, run
+`./tf-tabular` on Linux or macOS, or `.\tf-tabular.exe` in PowerShell.
+The executable includes [Iris](crates/tf-ml/data/NOTICE.md) and works offline.
+CI artifacts expire after 14 days. The source build below works independently.
 
 ## Get the source
 
@@ -16,22 +26,50 @@ cd tensorflow-rust
 ```
 
 For a pull request, check out its branch before running the commands below.
-Use this checkout for both Rust and Python. These instructions build from local source.
-Check the repository URL before using packages with similar names.
+Use this checkout for the Rust examples and the optional Python extension.
+
+## Train and evaluate in Rust
+
+```sh
+cargo run --locked -p tf-rs --bin tf-tabular
+cargo run --locked -p tf-rs --bin tf-tabular -- --model mlp
+cargo test --locked --workspace
+```
+
+The first command trains a random forest. The second uses the Rust neural
+network engine. Both hold out 30 of 150 Iris rows with ten samples per species
+and report accuracy, macro F1 and a confusion matrix. Add `--help` after
+`--` to see model choices and the format for your own CSV file.
+
+To reuse a fitted classifier in a Rust application, add
+`tf-rs = { path = "../tensorflow-rust/crates/tf-rs" }` under `[dependencies]`
+in a neighboring project's `Cargo.toml`.
+
+```rust
+use tf_rs::ml::{datasets::load_iris, metrics::accuracy_score, RandomForestClassifier};
+
+fn main() -> tf_rs::Result<()> {
+    let (train, test) = load_iris()?.stratified_split(0.2, 42)?;
+    let model = RandomForestClassifier::fit(
+        train.features(), train.targets(), Default::default(),
+    )?;
+    let predictions = model.predict(test.features())?;
+    println!("Held-out accuracy {:.3}", accuracy_score(test.targets(), &predictions)?);
+    Ok(())
+}
+```
+
+Use `cargo doc --locked --no-deps --open -p tf-ml` for the tabular API.
+The included [Iris data](https://doi.org/10.24432/C56C76) is by R. A. Fisher
+and distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Try the residual CNN
 
-Start with stable Rust and a native linker. Run these commands from the repository root.
+Run this command from the repository root.
 
 ```sh
 cargo run --locked -p tf-rs --example residual_cnn
-cargo test --locked --workspace --exclude tf-python
 ```
-
-To use the library from a neighboring Rust project, add
-`tf-rs = { path = "../tensorflow-rust/crates/tf-rs" }` under `[dependencies]`
-in that project's `Cargo.toml`. Import it as `tf_rs`. The
-[crate documentation](crates/tf-rs/src/lib.rs) includes a scalar derivative example.
 
 The [Rust example](crates/tf-rs/examples/residual_cnn.rs) creates twelve 6 × 6 images,
 learns to distinguish vertical from horizontal lines, and repeats the predictions at lower
@@ -48,7 +86,10 @@ Each example writes `train/loss` under `logs/`. With TensorBoard installed, run
 `tensorboard --logdir=logs` to compare the runs. The dimmed images reuse the training
 patterns. The example checks the training path and does not measure generalization.
 
-## Python quickstart
+## Optional Python bindings
+
+The `tensorflow_rs` package exposes the tensor, autodiff and neural network
+APIs. The tabular estimators and the command-line tool are Rust APIs.
 
 Use CPython 3.9–3.13, stable Rust and a virtual environment. The pinned PyO3 version
 limits the supported Python versions. From a checkout, create and activate a virtual environment.
@@ -101,6 +142,7 @@ run both CNN examples.
 
 | Area | Available | Current limits |
 |---|---|---|
+| Tabular ML | Decision trees, random forests, k-NN, Gaussian naive Bayes, linear and ridge regression, k-means, scaling, holdout splits, cross-validation, metrics | Dense finite f64 features, one target per row. The CLI evaluates one split per run. Fitted tabular models are held in memory. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU execution. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |
 | Models | Sequential and functional graphs, shared layers, multi-input/output, Dense, Conv2D, pooling, dropout, normalization | A shared loss function is summed across outputs. Python creates a fresh optimizer for each fit call. |
@@ -114,6 +156,7 @@ See the [numerical and compatibility notes](docs/06-quality.md) for validated ca
 
 | Crate | Start here |
 |---|---|
+| [tf-ml](crates/tf-ml/src/lib.rs) | Follow [data splitting](crates/tf-ml/src/model_selection.rs), [tree fitting](crates/tf-ml/src/tree.rs) and [reference tests](crates/tf-ml/tests/reference.rs). |
 | [tf-core](crates/tf-core/src/tensor.rs) | Follow a tensor operation into the [CPU backend](crates/tf-core/src/backend/cpu.rs). |
 | [tf-autograd](crates/tf-autograd/src/tape.rs) | Inspect how a tape records and applies [derivative rules](crates/tf-autograd/src/op.rs). |
 | [tf-nn](crates/tf-nn/src/functional.rs) | Compile a functional graph and step through [training](crates/tf-nn/src/model.rs). |

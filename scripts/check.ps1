@@ -26,7 +26,7 @@ try {
     }
     $env:CARGO_TARGET_DIR = "$root\target"
     Invoke-ProjectCheck cargo @("fmt", "--all", "--", "--check")
-    Invoke-ProjectCheck cargo @("clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
+    Invoke-ProjectCheck cargo @("clippy", "--locked", "--workspace", "--features", "tf-python/bindings", "--all-targets", "--", "-D", "warnings")
     Invoke-ProjectCheck cargo @("test", "--locked", "--workspace", "--exclude", "tf-python")
     Invoke-ProjectCheck cargo @("build", "--locked", "-p", "tf-python", "--features", "extension-module")
 
