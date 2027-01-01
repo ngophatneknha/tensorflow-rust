@@ -89,6 +89,15 @@ impl GpuLanguageTrainer {
 
     /// Validate the complete host snapshot before uploading any weights.
     pub fn load(s: &GpuSession, path: impl AsRef<Path>) -> Result<Self> {
+        Self::load_with_precision(s, path, None)
+    }
+
+    /// Override the saved operand precision explicitly when moving to another adapter.
+    pub fn load_with_precision(
+        s: &GpuSession,
+        path: impl AsRef<Path>,
+        precision: Option<GpuPrecision>,
+    ) -> Result<Self> {
         let mut bytes = vec![];
         std::fs::File::open(path)
             .map_err(error)?
@@ -98,7 +107,10 @@ impl GpuLanguageTrainer {
         if bytes.len() as u64 > LIMIT {
             return Err(invalid("checkpoint exceeds 128 MiB"));
         }
-        let state: State = serde_json::from_slice(&bytes).map_err(error)?;
+        let mut state: State = serde_json::from_slice(&bytes).map_err(error)?;
+        if let Some(p) = precision {
+            state.precision = p;
+        }
         let c = state.config;
         if state.format != FORMAT
             || state.step == u64::MAX
@@ -115,6 +127,7 @@ impl GpuLanguageTrainer {
         }
         let tokenizer = Bpe::from_merges(state.merges)?;
         validate(c, &tokenizer)?;
+        s.validate_precision(state.precision)?;
         let mut optimizer = GpuOptimizer::new(state.rule)?;
         let model = DecoderOnlyTransformer::new(c)?;
         for (p, v) in state.parameters.iter().zip(model.trainable_variables()) {
@@ -146,6 +159,7 @@ impl GpuLanguageTrainer {
             parameters,
             names,
             optimizer,
+            checkpoint_blocks: false,
         })
     }
 }

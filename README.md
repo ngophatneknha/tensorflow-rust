@@ -185,11 +185,29 @@ cargo build --release --locked -p tf-rs --features wgpu --bin tf-train-transform
 
 `GpuLanguageTrainer` keeps the decoder forward pass, gradients and optimizer
 on one WGPU device. Choose `f32`, `fp16` or `bf16` for projection operands.
-The two packed formats use f32 arithmetic. A bounded buffer pool recycles
+These two packed formats use f32 arithmetic. A bounded buffer pool recycles
 temporary storage. Checkpoints include BPE merges, weights, step and optimizer
-slots. Tokenization, file I/O and optional generation use native Rust on CPU.
+slots. Rust handles tokenization and file I/O on CPU. The GPU handles generation.
 See the [GPU Transformer guide](docs/14-gpu-transformer.md) for custom text,
 memory accounting, checkpoint validation and numerical tests.
+
+## Generate text with a GPU KV cache
+
+```sh
+cargo build --release --locked -p tf-rs --features wgpu --bins
+./target/release/tf-accelerate --list
+./target/release/tf-train-transformer --precision f32 --checkpoint-blocks --steps 30 --save gpu.json
+./target/release/tf-generate-gpu --load gpu.json --prompt "Sáng nay" --quantize int4
+./target/release/tf-generate-gpu --load gpu.json --prompt "Mùa" --temperature 0.8 --top-k 16 --top-p 0.9
+```
+
+Use `--precision native-fp16` on adapters that list `shader_f16=true` to
+multiply projection operands in shader f16 and accumulate in f32. Training
+can recompute block activations in backward with `--checkpoint-blocks`.
+Generation uses per-layer GPU KV buffers, greedy or seeded sampling, a
+UTF-8 filter and one final readback. Use `--quantize int8` or `int4` for
+weight-only inference. See the [Vietnamese guide](docs/15-gpu-inference.md)
+for precision choices, cache ownership and limitations.
 
 ## Try the residual CNN
 
@@ -273,7 +291,8 @@ run both CNN examples.
 | Tabular ML | Logistic regression, linear and RBF SVM, gradient and histogram boosting, AdaBoost, trees, forests, Extra Trees, k-NN, Gaussian naive Bayes, linear and ridge regression | Dense numeric rows in memory. Supervised CLI runs reserve a separate holdout. |
 | Feature pipelines | Imputation, numeric one-hot encoding, polynomial features, scaling, PCA, stratified folds, grid and randomized search, JSON snapshots | Missing values require explicit imputation. Snapshots up to 128 MiB. |
 | Clustering | k-means, DBSCAN, agglomerative linkage and diagonal Gaussian mixtures | Rust API. Dense linkage is for small datasets. |
-| GPU Transformer | Causal decoder training, memory pool, mixed storage and resumable checkpoints | One WGPU device, f32 arithmetic, 128 MiB checkpoint limit. |
+| GPU inference | Native f16 projections, KV caching, sampling, INT8 and INT4 weights | One request per cache. GPU sampling supports vocabularies up to 1,024 tokens. |
+| GPU Transformer | Causal decoder training, memory pool, mixed storage and resumable checkpoints | One WGPU device, optional activation recomputation, 128 MiB checkpoint limit. |
 | Resident GPU training | Explicit f32 storage, first-order GPU tape, fused dense, attention gradients, SGD and AdamW | Requires the wgpu feature and a supported adapter. |
 | Acceleration | SIMD, blocked MatMul, Flash Attention and optional WGPU | Host-backed f32 forward kernels. GPU attention head width up to 128. First-order CPU backward for flash. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU by default. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |

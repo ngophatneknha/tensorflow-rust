@@ -7,6 +7,8 @@ use tf_autograd::GpuTape;
 use tf_core::{GpuIds, GpuPrecision, GpuSession, GpuTensor as T, Result};
 
 mod checkpoint;
+mod inference;
+pub use inference::{GpuDecodeState, GpuDecoder};
 
 pub struct GpuTokenBatch {
     inputs: GpuIds,
@@ -22,6 +24,7 @@ pub struct GpuLanguageTrainer {
     parameters: Vec<T>,
     names: Vec<String>,
     optimizer: GpuOptimizer,
+    checkpoint_blocks: bool,
 }
 
 fn validate(c: DecoderConfig, bpe: &Bpe) -> Result<()> {
@@ -32,7 +35,41 @@ fn validate(c: DecoderConfig, bpe: &Bpe) -> Result<()> {
     Ok(())
 }
 
+fn block(
+    tape: &mut GpuTape,
+    x: &T,
+    layer: &[T; 9],
+    p: GpuPrecision,
+    batch: usize,
+    heads: usize,
+) -> Result<T> {
+    // Order matches DecoderOnlyTransformer::trainable_variables.
+    let [attn, q, k, v, out, ff, gate, up, down] = layer;
+    let norm = tape.rms_norm(x, attn)?;
+    let mut heads = |w: &T, rotate| {
+        let y = tape.project(&norm, w, p, false)?;
+        tape.split_heads(&y, batch, heads, rotate)
+    };
+    let (q, k, v) = (heads(q, true)?, heads(k, true)?, heads(v, false)?);
+    let attended = tape.flash_attention(&q, &k, &v, true)?;
+    let merged = tape.merge_heads(&attended)?;
+    let delta = tape.project(&merged, out, p, false)?;
+    let h = tape.add(x, &delta)?;
+    let norm = tape.rms_norm(&h, ff)?;
+    let gate = tape.project(&norm, gate, p, false)?;
+    let gate = tape.silu(&gate)?;
+    let up = tape.project(&norm, up, p, false)?;
+    let gated = tape.mul(&gate, &up)?;
+    let delta = tape.project(&gated, down, p, false)?;
+    tape.add(&h, &delta)
+}
+
 impl GpuLanguageTrainer {
+    /// Recompute each block in reverse mode. This execution setting is
+    /// independent of persisted model and optimizer state.
+    pub fn set_gradient_checkpointing(&mut self, enabled: bool) {
+        self.checkpoint_blocks = enabled;
+    }
     pub fn new(
         s: &GpuSession,
         tokenizer: Bpe,
@@ -59,6 +96,7 @@ impl GpuLanguageTrainer {
     ) -> Result<Self> {
         let config = model.config();
         validate(config, &tokenizer)?;
+        s.validate_precision(precision)?;
         if optimizer.step() != 0 {
             return Err(invalid("expected a fresh optimizer"));
         }
@@ -75,6 +113,7 @@ impl GpuLanguageTrainer {
             parameters,
             names,
             optimizer,
+            checkpoint_blocks: false,
         })
     }
     pub fn config(&self) -> DecoderConfig {
@@ -137,25 +176,18 @@ impl GpuLanguageTrainer {
         let mut x = tape.embedding(table, &data.inputs)?;
         let (last, blocks) = self.parameters[1..].split_last().unwrap();
         for layer in blocks.as_chunks::<9>().0 {
-            // Order matches DecoderOnlyTransformer::trainable_variables.
-            let [attn, q, k, v, out, ff, gate, up, down] = layer;
-            let norm = tape.rms_norm(&x, attn)?;
-            let mut heads = |w: &T, rotate| {
-                let y = tape.project(&norm, w, p, false)?;
-                tape.split_heads(&y, data.batch, c.heads, rotate)
+            let batch = data.batch;
+            x = if self.checkpoint_blocks {
+                let mut args = Vec::with_capacity(10);
+                args.push(x);
+                args.extend_from_slice(layer);
+                tape.checkpoint(&args, move |inner, inputs| {
+                    let (x, weights) = inputs.split_first().unwrap();
+                    block(inner, x, weights.try_into().unwrap(), p, batch, c.heads)
+                })?
+            } else {
+                block(tape, &x, layer, p, batch, c.heads)?
             };
-            let (q, k, v) = (heads(q, true)?, heads(k, true)?, heads(v, false)?);
-            let attended = tape.flash_attention(&q, &k, &v, true)?;
-            let merged = tape.merge_heads(&attended)?;
-            let delta = tape.project(&merged, out, p, false)?;
-            let h = tape.add(&x, &delta)?;
-            let norm = tape.rms_norm(&h, ff)?;
-            let gate = tape.project(&norm, gate, p, false)?;
-            let gate = tape.silu(&gate)?;
-            let up = tape.project(&norm, up, p, false)?;
-            let gated = tape.mul(&gate, &up)?;
-            let delta = tape.project(&gated, down, p, false)?;
-            x = tape.add(&h, &delta)?;
         }
         let x = tape.rms_norm(&x, last)?;
         let logits = tape.project(&x, table, p, true)?;

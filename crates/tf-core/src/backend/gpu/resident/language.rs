@@ -4,10 +4,23 @@ use super::*;
 /// are exact f32 integers, including when passed through the upload API.
 #[derive(Clone)]
 pub struct GpuIds {
-    ids: GpuTensor,
-    vocab: usize,
+    pub(super) ids: GpuTensor,
+    pub(super) vocab: usize,
     ignore: u32,
     active: usize,
+}
+impl GpuIds {
+    pub(super) fn single(ids: GpuTensor, vocab: usize) -> Self {
+        Self {
+            ids,
+            vocab,
+            ignore: u32::MAX,
+            active: 1,
+        }
+    }
+    pub fn count(&self) -> usize {
+        self.ids.numel()
+    }
 }
 impl GpuSession {
     pub fn token_ids(&self, ids: &[usize], vocab: usize, ignore: Option<usize>) -> Result<GpuIds> {
@@ -137,9 +150,12 @@ impl GpuTensor {
         d: usize,
         t: usize,
         h: usize,
-        merge: bool,
-        rotate: bool,
+        mode: (bool, bool, usize),
     ) -> Result<Self> {
+        let (merge, rotate, offset) = mode;
+        if offset.saturating_add(t) > 1 << 24 {
+            return Err(fail("rotary position exceeds exact f32 range"));
+        }
         if !d.is_multiple_of(2) {
             return Err(fail("head width must be even"));
         }
@@ -154,6 +170,7 @@ impl GpuTensor {
                 h as u32,
                 merge as u32,
                 rotate as u32,
+                offset as u32,
             ],
             &[&out],
             grid(self.numel() / 2),
@@ -161,6 +178,9 @@ impl GpuTensor {
         Ok(out)
     }
     pub fn split_heads(&self, b: usize, h: usize, rotate: bool) -> Result<Self> {
+        self.split_heads_at(b, h, rotate, 0)
+    }
+    pub fn split_heads_at(&self, b: usize, h: usize, rotate: bool, offset: usize) -> Result<Self> {
         let &[n, width] = self.dims() else {
             return Err(fail("expected matrix"));
         };
@@ -168,12 +188,12 @@ impl GpuTensor {
             return Err(fail("invalid batch or head count"));
         }
         let (t, d) = (n / b, width / h);
-        self.permute_heads([b, h, t, d].into(), d, t, h, false, rotate)
+        self.permute_heads([b, h, t, d].into(), d, t, h, (false, rotate, offset))
     }
     pub fn merge_heads(&self, undo_rotation: bool) -> Result<Self> {
         let &[b, h, t, d] = self.dims() else {
             return Err(fail("expected [batch,heads,time,width]"));
         };
-        self.permute_heads([b * t, h * d].into(), d, t, h, true, undo_rotation)
+        self.permute_heads([b * t, h * d].into(), d, t, h, (true, undo_rotation, 0))
     }
 }

@@ -13,6 +13,7 @@ pub struct GpuInfo {
     pub name: String,
     pub api: String,
     pub software: bool,
+    pub shader_f16: bool,
 }
 struct Entry {
     adapter: wgpu::Adapter,
@@ -56,6 +57,7 @@ pub fn gpu_adapters() -> Vec<GpuInfo> {
                 device: Device::Gpu(index),
                 name: info.name,
                 api: format!("{:?}", info.backend),
+                shader_f16: e.adapter.features().contains(wgpu::Features::SHADER_F16),
                 software: info.device_type == wgpu::DeviceType::Cpu,
             }
         })
@@ -102,8 +104,11 @@ fn pipeline(gpu: &wgpu::Device, source: &str) -> Result<wgpu::ComputePipeline> {
 
 impl WgpuBackend {
     fn new(adapter: &wgpu::Adapter, index: usize) -> Result<Self> {
-        let (gpu, queue) =
-            block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(fail)?;
+        let desc = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            ..Default::default()
+        };
+        let (gpu, queue) = block_on(adapter.request_device(&desc)).map_err(fail)?;
         let gemm = pipeline(&gpu, include_str!("matmul.wgsl"))?;
         let flash = pipeline(&gpu, include_str!("flash.wgsl"))?;
         Ok(Self {
@@ -124,7 +129,13 @@ impl WgpuBackend {
             return Err(fail("flash head width must not exceed 128"));
         }
         let groups = [rows.div_ceil(8), q.len() / rows / d, 1];
-        let dims = [rows as u32, keys as u32, d as u32, u32::from(causal)];
+        let dims = [
+            rows as u32,
+            keys as u32,
+            d as u32,
+            u32::from(causal),
+            keys as u32,
+        ];
         self.compute(
             &self.flash,
             &[
@@ -393,5 +404,6 @@ impl Backend for WgpuBackend {
 
 mod resident;
 pub use resident::{
-    GpuIds, GpuMatrix, GpuPrecision, GpuSession, GpuStats, GpuTensor, PoolStats, UpdateRule,
+    GpuIds, GpuKvCache, GpuMatrix, GpuPrecision, GpuQuantizedMatrix, GpuSampler, GpuSession,
+    GpuStats, GpuTensor, PoolStats, Quantization, UpdateRule,
 };

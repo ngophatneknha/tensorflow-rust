@@ -54,7 +54,7 @@ fn rounded(x: f32, p: P) -> f32 {
     match p {
         P::F32 => x,
         P::BF16 => bf16_to_f32(f32_to_bf16(x)),
-        P::F16 => f16_to_f32(f32_to_f16(x)),
+        P::F16 | P::NativeF16 => f16_to_f32(f32_to_f16(x)),
     }
 }
 fn projections(s: &GpuSession, p: P) -> Result<()> {

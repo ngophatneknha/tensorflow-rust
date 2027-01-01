@@ -9,7 +9,9 @@ struct Projection {
     rhs: GpuMatrix,
     transpose: bool,
 }
+type Replay = dyn Fn(&mut GpuTape, &[T]) -> Result<T> + Send + Sync;
 enum Op {
+    Checkpoint(Vec<T>, Box<Replay>),
     Project(Box<Projection>),
     Silu(T),
     Norm(T, T),
@@ -44,6 +46,7 @@ enum Op {
 #[derive(Default)]
 pub struct GpuTape {
     ops: Vec<(T, Op)>,
+    discard: bool,
 }
 
 #[derive(Default)]
@@ -66,8 +69,33 @@ impl GpuTape {
         Self::default()
     }
     fn record(&mut self, y: T, op: Op) -> T {
-        self.ops.push((y.clone(), op));
+        if !self.discard {
+            self.ops.push((y.clone(), op));
+        }
         y
+    }
+    /// Run a pure, deterministic region without saving its internal activations.
+    /// Replay it once during backward. Pass all differentiable inputs explicitly.
+    pub fn checkpoint<F>(&mut self, inputs: &[T], f: F) -> Result<T>
+    where
+        F: Fn(&mut Self, &[T]) -> Result<T> + Send + Sync + 'static,
+    {
+        if inputs.is_empty() {
+            return Err(TfError::AutogradError("empty checkpoint".into()));
+        }
+        let mut forward = Self {
+            discard: true,
+            ..Self::default()
+        };
+        let y = f(&mut forward, inputs)?;
+        if inputs.iter().any(|x| !x.same_session(&y)) {
+            return Err(TfError::AutogradError("mixed checkpoint sessions".into()));
+        }
+        // Fresh output identity even for the identity function.
+        Ok(self.record(
+            y.reshape(y.dims().to_vec())?,
+            Op::Checkpoint(inputs.to_vec(), Box::new(f)),
+        ))
     }
     pub fn add(&mut self, x: &T, y: &T) -> Result<T> {
         Ok(self.record(x.add(y)?, Op::Add(x.clone(), y.clone())))
@@ -191,6 +219,21 @@ impl GpuTape {
                 continue;
             };
             match op {
+                Op::Checkpoint(inputs, replay) => {
+                    // Separate aliases so the outer tape sums shared paths exactly once.
+                    let leaves = inputs
+                        .iter()
+                        .map(|x| x.reshape(x.dims().to_vec()))
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut tape = Self::new();
+                    let y = replay(&mut tape, &leaves)?;
+                    let local = tape.backward_with(&y, &dy)?;
+                    for (x, leaf) in inputs.iter().zip(&leaves) {
+                        if let Some(g) = local.get(leaf) {
+                            grads.add(x, g.clone())?;
+                        }
+                    }
+                }
                 Op::Project(p) => {
                     let g = dy.matrix(GpuPrecision::F32)?;
                     grads.add(&p.input, g.matmul(&p.rhs, false, !p.transpose)?)?;

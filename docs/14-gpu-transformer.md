@@ -20,8 +20,9 @@ Set-Location target/release
 
 Đổi số sau `--gpu` theo danh sách thiết bị hiện tại. Cùng một GPU có thể
 xuất hiện qua nhiều API. Dùng tên tệp mới khi lưu. Lệnh thứ hai tiếp tục
-đến bước 60, gồm 30 bước đã lưu và 30 bước bổ sung. `--prompt` đọc trọng
-số về CPU để sinh văn bản tham lam sau khi huấn luyện.
+đến bước 60, gồm 30 bước đã lưu và 30 bước bổ sung. `--prompt` dùng KV cache và chọn token trên GPU.
+Xem [giai đoạn 9](15-gpu-inference.md) để dùng FP16 trực tiếp, lượng tử
+hóa khi suy luận và tính lại các khối khi lan truyền ngược.
 
 ## Dữ liệu của bạn
 
@@ -110,7 +111,7 @@ fn main() -> Result<()> {
   giá trị gần nhất và ưu tiên số chẵn khi cách đều. Kernel MatMul đọc
   trực tiếp dạng đóng gói ở cả hai chiều. Gradient đi qua bước làm tròn
   theo ước lượng đạo hàm bằng 1.
-- Phép nhân, cộng dồn, attention, gradient, trọng số gốc và trạng thái
+- Với ba chế độ trên, phép nhân, cộng dồn, attention, gradient, trọng số gốc và trạng thái
   optimizer dùng FP32. Đây là chế độ lưu toán hạng hỗn hợp. Tổng VRAM
   còn phụ thuộc vào tensor FP32, bản đóng gói và vùng nhớ rảnh. Không có
   cam kết tăng tốc phần cứng FP16 hay giảm một nửa tổng VRAM. FP16 có

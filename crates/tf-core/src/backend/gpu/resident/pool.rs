@@ -5,6 +5,9 @@ use std::collections::HashMap;
 pub struct PoolStats {
     pub limit_bytes: u64,
     pub cached_bytes: u64,
+    /// Logical bytes leased to live tensors, counting shared buffers once.
+    pub live_bytes: u64,
+    pub peak_live_bytes: u64,
     pub allocations: u64,
     pub reuses: u64,
 }
@@ -28,6 +31,7 @@ impl Drop for Lease {
         };
         let mut pool = owner.pool.lock().unwrap_or_else(|e| e.into_inner());
         let bytes = self.raw.size();
+        pool.stats.live_bytes -= bytes;
         if bytes <= pool.stats.limit_bytes - pool.stats.cached_bytes {
             pool.free.entry(bytes).or_default().push(self.raw.clone());
             pool.stats.cached_bytes += bytes;
@@ -61,8 +65,13 @@ impl GpuSession {
         self.0.pool.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub(super) fn lease(&self, raw: Buffer, fresh: bool) -> Arc<Lease> {
-        if fresh {
-            self.pool().stats.allocations += 1;
+        {
+            let stats = &mut self.pool().stats;
+            if fresh {
+                stats.allocations += 1;
+            }
+            stats.live_bytes += raw.size();
+            stats.peak_live_bytes = stats.peak_live_bytes.max(stats.live_bytes);
         }
         Arc::new(Lease {
             raw,
@@ -72,6 +81,10 @@ impl GpuSession {
     /// Counts tensor buffers only. Staging and descriptors are separate.
     pub fn pool_stats(&self) -> PoolStats {
         self.pool().stats
+    }
+    pub fn reset_peak_live_bytes(&self) {
+        let stats = &mut self.pool().stats;
+        stats.peak_live_bytes = stats.live_bytes;
     }
     pub fn trim_pool(&self) {
         let mut pool = self.pool();

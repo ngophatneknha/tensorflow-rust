@@ -35,7 +35,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>, @builtin(num_workgroups) g
     let dst = select(i,flat,merge);
     var pair = vec2(x[src],x[src+1u]);
     if p[5]!=0u {
-        let angle = select(1.0,-1.0,merge)*f32(pos)*pow(10000.0,-f32(i%d)/f32(d));
+        let angle = select(1.0,-1.0,merge)*f32(pos+p[6])*pow(10000.0,-f32(i%d)/f32(d));
         let sc = sincos(angle);
         pair = pair*sc.y + vec2(-pair.y,pair.x)*sc.x;
     }

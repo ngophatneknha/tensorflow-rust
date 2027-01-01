@@ -1,12 +1,13 @@
 use super::*;
 
-/// Precision of matrix operands. Products, reductions and gradients use f32.
+/// Precision of matrix operands. NativeF16 multiplies in f16 with f32 sums.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum GpuPrecision {
     F32,
     F16,
     BF16,
+    NativeF16,
 }
 
 /// Opaque matrix storage, two 16-bit values per word for F16/BF16.
@@ -18,11 +19,46 @@ pub struct GpuMatrix {
     precision: GpuPrecision,
 }
 
+impl GpuSession {
+    pub fn supports_native_f16(&self) -> bool {
+        self.0
+            .backend
+            .gpu
+            .features()
+            .contains(wgpu::Features::SHADER_F16)
+    }
+    fn native_kernel(&self) -> Result<&ComputePipeline> {
+        if !self.supports_native_f16() {
+            return Err(fail("native fp16 requires SHADER_F16 on this adapter"));
+        }
+        self.0
+            .half
+            .get_or_init(|| pipeline(&self.0.backend.gpu, include_str!("../half.wgsl")))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+    pub fn validate_precision(&self, p: GpuPrecision) -> Result<()> {
+        if p == GpuPrecision::NativeF16 {
+            self.native_kernel()?;
+        }
+        Ok(())
+    }
+}
+impl GpuPrecision {
+    fn storage(self) -> u32 {
+        if self == Self::NativeF16 {
+            Self::F16 as u32
+        } else {
+            self as u32
+        }
+    }
+}
 impl GpuTensor {
     pub fn matrix(&self, precision: GpuPrecision) -> Result<GpuMatrix> {
         let &[rows, cols] = self.dims() else {
             return Err(fail("expected matrix"));
         };
+        self.session.validate_precision(precision)?;
         let data = if precision == GpuPrecision::F32 {
             self.clone()
         } else {
@@ -30,7 +66,7 @@ impl GpuTensor {
             self.session.dispatch(
                 &self.session.0.pack,
                 &[self],
-                &[self.numel() as u32, precision as u32, 0],
+                &[self.numel() as u32, precision.storage(), 0],
                 &[&out],
                 grid(out.numel()),
             )?;
@@ -57,7 +93,7 @@ impl GpuMatrix {
         s.dispatch(
             &s.0.pack,
             &[&self.data],
-            &[out.numel() as u32, self.precision as u32, 1],
+            &[out.numel() as u32, self.precision.storage(), 1],
             &[&out],
             grid(self.data.numel()),
         )?;
@@ -82,7 +118,11 @@ impl GpuMatrix {
         }
         let out = self.data.session.output([m, n])?;
         self.data.session.dispatch(
-            &self.data.session.0.linear,
+            if self.precision == GpuPrecision::NativeF16 && w.precision == GpuPrecision::NativeF16 {
+                self.data.session.native_kernel()?
+            } else {
+                &self.data.session.0.linear
+            },
             &[&self.data, &w.data, bias.unwrap_or(&self.data)],
             &[
                 m as u32,
@@ -92,8 +132,8 @@ impl GpuMatrix {
                 tw as u32,
                 bias.is_some() as u32,
                 relu as u32,
-                self.precision as u32,
-                w.precision as u32,
+                self.precision.storage(),
+                w.precision.storage(),
             ],
             &[&out],
             [n.div_ceil(16), m.div_ceil(16), 1],
