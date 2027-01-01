@@ -3,8 +3,8 @@ use std::fmt;
 
 /// Execution device for tensors and operations.
 ///
-/// Phase 1 executes on `Device::Cpu`. `Device::Gpu` is reserved for future
-/// wgpu / CUDA backend implementations via the `Backend` trait.
+/// Storage is host-backed. The optional WGPU feature routes explicitly
+/// selected matrix products and attention forward passes to an adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Device {
     #[default]

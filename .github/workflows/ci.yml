@@ -52,7 +52,7 @@ jobs:
         run: |
           cargo test --locked --workspace
           cargo run --locked --offline -p tf-rs --example residual_cnn
-          cargo build --release --locked --offline -p tf-rs --bin tf-tabular --bin tf-sequence
+          cargo build --release --locked --offline -p tf-rs --bin tf-tabular --bin tf-sequence --bin tf-text
           mkdir preview
           suffix=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
@@ -83,6 +83,62 @@ jobs:
             test "$before" = "$after"
           done
           tar -czf ../tf-sequence.tar.gz *
+          cd ..
+          mkdir text
+          cp "target/release/tf-text$suffix" LICENSE docs/11-language.md docs/12-acceleration.md crates/tf-rs/data/text-eval.txt text/
+          cd text
+          "./tf-text$suffix" --eval text-eval.txt --save demo.json > ../text.log
+          cat ../text.log
+          before=$(tail -n 1 ../text.log)
+          after=$("./tf-text$suffix" --load demo.json --prompt "Sáng nay")
+          test "$before" = "$after"
+          test "$after" = "Sáng nay trời xanh và gió nhẹ."
+          "./tf-text$suffix" --resume demo.json --demo --steps 1 --save ../continued.json
+          tar -czf ../tf-text.tar.gz *
+      - name: Enable a software Vulkan adapter for Linux conformance
+        if: runner.os == 'Linux'
+        run: |
+          if ! compgen -G '/usr/share/vulkan/icd.d/lvp*.json' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          fi
+          echo "TF_REQUIRE_WGPU=1" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Validate WGPU kernels and package native accelerators
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cargo clippy --release --locked -p tf-core -p tf-rs --features wgpu --all-targets -- -D warnings
+            cargo doc --release --locked -p tf-core -p tf-rs --features wgpu --no-deps
+          fi
+          cargo test --release --locked -p tf-core -p tf-rs --features wgpu --test acceleration -- --nocapture --test-threads=1
+          cargo build --release --offline --locked -p tf-rs --features wgpu --bin tf-text --bin tf-accelerate
+          suffix=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
+          mkdir accelerated
+          cp "target/release/tf-text$suffix" "target/release/tf-accelerate$suffix" LICENSE docs/11-language.md docs/12-acceleration.md text/demo.json text/text-eval.txt accelerated/
+          cd accelerated
+          "./tf-accelerate$suffix" --list
+          "./tf-accelerate$suffix" --size 65 --runs 3
+          test "$("./tf-text$suffix" --device cpu --load demo.json --prompt "Sáng nay")" = "Sáng nay trời xanh và gió nhẹ."
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            "./tf-accelerate$suffix" --size 65 --runs 3 --gpu 0
+            test "$("./tf-text$suffix" --device gpu:0 --load demo.json --prompt "Sáng nay")" = "Sáng nay trời xanh và gió nhẹ."
+          fi
+          tar -czf ../tf-accelerate.tar.gz *
+      - name: Retain the accelerated native executables
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tf-accelerate-${{ runner.os }}-${{ runner.arch }}
+          path: tf-accelerate.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain the text demonstration and trained example
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tf-text-${{ runner.os }}-${{ runner.arch }}
+          path: tf-text.tar.gz
+          if-no-files-found: error
+          retention-days: 14
       - name: Retain the sequence demonstration
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

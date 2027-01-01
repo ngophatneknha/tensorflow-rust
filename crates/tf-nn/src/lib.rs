@@ -2,12 +2,24 @@
 
 pub mod activations;
 mod attention;
+mod bpe;
+mod decoder;
+pub use decoder::{DecoderConfig, DecoderOnlyTransformer};
+mod embedding;
+mod generation;
+mod language;
+pub use bpe::BpeTokenizer;
+pub use embedding::Embedding;
+pub use generation::Sampling;
+pub use language::{LanguageStep, LanguageTrainer, TokenBatch};
 mod recurrent;
 mod sequence;
 mod transformer;
+mod wordpiece;
 pub use attention::MultiHeadAttention;
 pub use recurrent::{Gru, GruOutput, Lstm, LstmOutput};
 pub use transformer::{sinusoidal_positions, Transformer, TransformerConfig, TransformerEncoder};
+pub use wordpiece::WordPieceTokenizer;
 pub mod data;
 pub mod functional;
 pub mod initializers;
@@ -28,7 +40,7 @@ pub use initializers::Initializer;
 pub use layers::{ActivationLayer, Conv2D, Dense, Dropout, Flatten, Layer, LayerNorm, MaxPool2D};
 pub use losses::{
     BinaryCrossentropy, CategoricalCrossentropy, Loss, MeanSquaredError,
-    SparseCategoricalCrossentropy,
+    SparseCategoricalCrossentropy, TokenCrossEntropy,
 };
 pub use model::{Checkpoint, FitOptions, History, Model, Sequential};
 pub use optimizers::{Adam, Optimizer, RMSprop, SGD};

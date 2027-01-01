@@ -13,3 +13,6 @@ tf-nn.workspace = true
 tf-graph.workspace = true
 tf-ml.workspace = true
 serde.workspace = true
+
+[features]
+wgpu = ["tf-core/wgpu"]

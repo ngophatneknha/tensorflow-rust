@@ -90,7 +90,7 @@ fn apply_unary(op: UnaryOp, x: f32) -> f32 {
     }
 }
 
-fn to_contiguous_vec(view: &TensorView<'_>) -> Result<Vec<f32>> {
+pub(super) fn to_contiguous_vec(view: &TensorView<'_>) -> Result<Vec<f32>> {
     let data = view.storage.cpu_slice()?;
     let n = view.numel();
     if n == 0 {
@@ -148,39 +148,7 @@ fn compute_pad_and_out(
     })
 }
 
-/// Cache-friendly blocked matrix multiplication: `C[M, N] = A[M, K] * B[K, N]`.
-fn matmul_2d_slice(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
-    c.fill(0.0);
-    // Use i-k-j loop order so inner loop over j is contiguous and auto-vectorized.
-    const BLOCK: usize = 64;
-    if m * n * k >= 64 * 64 * 64 && m >= 16 {
-        c.par_chunks_mut(n).enumerate().for_each(|(i, c_row)| {
-            let a_row = &a[i * k..(i + 1) * k];
-            for kb in (0..k).step_by(BLOCK) {
-                let k_end = (kb + BLOCK).min(k);
-                for kk in kb..k_end {
-                    let a_val = a_row[kk];
-                    let b_row = &b[kk * n..(kk + 1) * n];
-                    for j in 0..n {
-                        c_row[j] += a_val * b_row[j];
-                    }
-                }
-            }
-        });
-    } else {
-        for i in 0..m {
-            let a_row = &a[i * k..(i + 1) * k];
-            let c_row = &mut c[i * n..(i + 1) * n];
-            for kk in 0..k {
-                let a_val = a_row[kk];
-                let b_row = &b[kk * n..(kk + 1) * n];
-                for j in 0..n {
-                    c_row[j] += a_val * b_row[j];
-                }
-            }
-        }
-    }
-}
+use super::gemm::matmul_2d_slice;
 
 impl Backend for CpuBackend {
     fn name(&self) -> &'static str {

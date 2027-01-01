@@ -181,3 +181,50 @@ impl Loss for SparseCategoricalCrossentropy {
         CategoricalCrossentropy::new(self.from_logits).compute(&y_oh, y_pred)
     }
 }
+
+/// Mean next-token cross entropy for `[B,T,V]` logits and `[B,T]` i64 labels.
+/// Right-padding positions do not contribute to either the sum or divisor.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenCrossEntropy {
+    pub ignore_id: Option<usize>,
+}
+impl TokenCrossEntropy {
+    pub(crate) fn sum_and_count(
+        &self,
+        labels: &Tensor,
+        logits: &TrackedTensor,
+    ) -> Result<(TrackedTensor, usize)> {
+        use crate::sequence::invalid;
+        let &[b, t, v] = logits.dims() else {
+            return Err(invalid("expected logits [batch,time,vocab]"));
+        };
+        if labels.dims() != [b, t] || logits.dtype() != tf_core::DType::F32 {
+            return Err(invalid("expected aligned token labels and f32 scores"));
+        }
+        let mut coeff = vec![0.; logits.numel()];
+        let mut count = 0;
+        for (i, id) in crate::embedding::indices(labels, v)?
+            .into_iter()
+            .enumerate()
+        {
+            if Some(id) != self.ignore_id {
+                coeff[i * v + id] = -1.;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Err(invalid("no active targets"));
+        }
+        let mask = Tensor::from_vec(coeff, [b, t, v])?;
+        Ok((logits.log_softmax(-1)?.mul(&mask.into())?.sum()?, count))
+    }
+}
+impl Loss for TokenCrossEntropy {
+    fn name(&self) -> &'static str {
+        "token_cross_entropy"
+    }
+    fn compute(&self, y_true: &Tensor, y_pred: &TrackedTensor) -> Result<TrackedTensor> {
+        let (sum, count) = self.sum_and_count(y_true, y_pred)?;
+        sum.div_scalar(count as f32)
+    }
+}
