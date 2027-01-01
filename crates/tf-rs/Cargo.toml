@@ -21,3 +21,8 @@ wgpu = ["tf-core/wgpu","tf-autograd/wgpu","tf-nn/wgpu"]
 name = "tf-train-gpu"
 path = "src/bin/tf-train-gpu.rs"
 required-features = ["wgpu"]
+
+[[bin]]
+name = "tf-train-transformer"
+path = "src/bin/tf-train-transformer.rs"
+required-features = ["wgpu"]

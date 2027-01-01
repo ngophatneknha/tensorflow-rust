@@ -61,6 +61,8 @@ pub use tf_core::{gpu_adapters, GpuInfo};
 #[cfg(feature = "wgpu")]
 pub use tf_autograd::{GpuGradients, GpuTape};
 #[cfg(feature = "wgpu")]
-pub use tf_core::{GpuSession, GpuStats, GpuTensor, UpdateRule};
+pub use tf_core::{
+    GpuIds, GpuMatrix, GpuPrecision, GpuSession, GpuStats, GpuTensor, PoolStats, UpdateRule,
+};
 #[cfg(feature = "wgpu")]
 pub use tf_nn::GpuOptimizer;

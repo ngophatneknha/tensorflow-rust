@@ -14,7 +14,7 @@ impl GpuTensor {
     /// Tiled scaled attention with optional bottom-right causal alignment.
     pub fn flash_attention(&self, k: &Self, v: &Self, causal: bool) -> Result<Self> {
         let [heads, t, n, d] = self.attention_shape(k, v, causal)?;
-        let out = self.session.zeros(self.shape.clone())?;
+        let out = self.session.output(self.shape.clone())?;
         self.session.dispatch(
             &self.session.0.backend.flash,
             &[self, k, v],
@@ -38,10 +38,10 @@ impl GpuTensor {
         self.aligned(dy)?;
         let p = [t as u32, n as u32, d as u32, causal as u32];
         let s = &self.session;
-        let dq = s.zeros(self.shape.clone())?;
-        let dk = s.zeros(k.shape.clone())?;
-        let dv = s.zeros(k.shape.clone())?;
-        let stats = s.zeros([heads, t, 3])?;
+        let dq = s.output(self.shape.clone())?;
+        let dk = s.output(k.shape.clone())?;
+        let dv = s.output(k.shape.clone())?;
+        let stats = s.output([heads, t, 3])?;
         s.dispatch(
             &s.0.dq,
             &[self, k, v, y, dy],

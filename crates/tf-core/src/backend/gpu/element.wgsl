@@ -18,6 +18,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
         case 6u: { y[i] = a[i] * bitcast<f32>(p[2]); }
         case 7u: { y[i] = a[0] * bitcast<f32>(p[2]); }
         case 8u: { y[i] = bitcast<f32>(p[2]); }
+        case 9u: { y[i] = a[i] / (1.0 + exp(-a[i])); }
+        case 10u: {
+            let s = 1.0 / (1.0 + exp(-b[i]));
+            y[i] = a[i] * s * (1.0 + b[i] * (1.0 - s));
+        }
+        case 11u: { y[i] = a[i] * b[0]; }
         default: { y[i] = 0.0; }
     }
 }

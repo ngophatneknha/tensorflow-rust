@@ -1,8 +1,22 @@
 //! First-order reverse-mode differentiation over immutable WGPU buffers.
 use std::collections::HashMap;
-use tf_core::{GpuTensor as T, Result, TfError};
+use tf_core::{GpuIds, GpuMatrix, GpuPrecision, GpuTensor as T, Result, TfError};
 
+struct Projection {
+    input: T,
+    weight: T,
+    lhs: GpuMatrix,
+    rhs: GpuMatrix,
+    transpose: bool,
+}
 enum Op {
+    Project(Box<Projection>),
+    Silu(T),
+    Norm(T, T),
+    Split(T, bool),
+    Merge(T),
+    Embedding(T, GpuIds),
+    TokenLoss(T, T),
     Add(T, T),
     Sub(T, T),
     Mul(T, T),
@@ -95,6 +109,48 @@ impl GpuTape {
             },
         ))
     }
+    /// Rounded forward operands are reused directly in both adjoints.
+    /// Rounding uses the straight-through estimator, with f32 upstream gradients.
+    pub fn project(&mut self, x: &T, w: &T, precision: GpuPrecision, transpose: bool) -> Result<T> {
+        let lhs = x.matrix(precision)?;
+        let rhs = w.matrix(precision)?;
+        let y = lhs.matmul(&rhs, false, transpose)?;
+        Ok(self.record(
+            y,
+            Op::Project(Box::new(Projection {
+                input: x.clone(),
+                weight: w.clone(),
+                lhs,
+                rhs,
+                transpose,
+            })),
+        ))
+    }
+    pub fn embedding(&mut self, table: &T, ids: &GpuIds) -> Result<T> {
+        Ok(self.record(
+            table.embedding(ids)?,
+            Op::Embedding(table.clone(), ids.clone()),
+        ))
+    }
+    pub fn silu(&mut self, x: &T) -> Result<T> {
+        Ok(self.record(x.silu()?, Op::Silu(x.clone())))
+    }
+    pub fn rms_norm(&mut self, x: &T, gamma: &T) -> Result<T> {
+        Ok(self.record(x.rms_norm(gamma)?, Op::Norm(x.clone(), gamma.clone())))
+    }
+    pub fn split_heads(&mut self, x: &T, batch: usize, heads: usize, rotate: bool) -> Result<T> {
+        Ok(self.record(
+            x.split_heads(batch, heads, rotate)?,
+            Op::Split(x.clone(), rotate),
+        ))
+    }
+    pub fn merge_heads(&mut self, x: &T) -> Result<T> {
+        Ok(self.record(x.merge_heads(false)?, Op::Merge(x.clone())))
+    }
+    pub fn token_loss(&mut self, x: &T, labels: &GpuIds) -> Result<T> {
+        let (loss, gradient) = x.token_loss(labels)?;
+        Ok(self.record(loss, Op::TokenLoss(x.clone(), gradient)))
+    }
     pub fn dense(&mut self, x: &T, w: &T, bias: &T, relu: bool) -> Result<T> {
         Ok(self.record(
             x.dense(w, bias, relu)?,
@@ -135,6 +191,26 @@ impl GpuTape {
                 continue;
             };
             match op {
+                Op::Project(p) => {
+                    let g = dy.matrix(GpuPrecision::F32)?;
+                    grads.add(&p.input, g.matmul(&p.rhs, false, !p.transpose)?)?;
+                    let dw = if p.transpose {
+                        g.matmul(&p.lhs, true, false)?
+                    } else {
+                        p.lhs.matmul(&g, true, false)?
+                    };
+                    grads.add(&p.weight, dw)?;
+                }
+                Op::Embedding(x, ids) => grads.add(&x, dy.scatter_sum(&ids)?)?,
+                Op::Silu(x) => grads.add(&x, x.silu_backward(&dy)?)?,
+                Op::Norm(x, gamma) => {
+                    let (dx, dg) = x.rms_backward(&gamma, &dy)?;
+                    grads.add(&x, dx)?;
+                    grads.add(&gamma, dg)?;
+                }
+                Op::Split(x, rotate) => grads.add(&x, dy.merge_heads(rotate)?)?,
+                Op::Merge(x) => grads.add(&x, dy.split_heads(x.dims()[0], x.dims()[1], false)?)?,
+                Op::TokenLoss(x, grad) => grads.add(&x, grad.mul_scalar_tensor(&dy)?)?,
                 Op::Add(x, y) => {
                     grads.add(&x, dy.clone())?;
                     grads.add(&y, dy)?;

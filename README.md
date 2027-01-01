@@ -175,6 +175,22 @@ This API is opt-in. Existing `Tensor`, `GradientTape` and `tf-text` keep
 their host-backed behavior. See the [GPU training guide](docs/13-gpu-training.md)
 for a Rust example, capabilities and limitations.
 
+## Train and resume a GPU Transformer
+
+```sh
+cargo build --release --locked -p tf-rs --features wgpu --bin tf-train-transformer
+./target/release/tf-train-transformer --gpu 0 --precision fp16 --steps 30 --save first.json
+./target/release/tf-train-transformer --gpu 0 --resume first.json --demo --steps 30 --prompt "Sáng nay"
+```
+
+`GpuLanguageTrainer` keeps the decoder forward pass, gradients and optimizer
+on one WGPU device. Choose `f32`, `fp16` or `bf16` for projection operands.
+The two packed formats use f32 arithmetic. A bounded buffer pool recycles
+temporary storage. Checkpoints include BPE merges, weights, step and optimizer
+slots. Tokenization, file I/O and optional generation use native Rust on CPU.
+See the [GPU Transformer guide](docs/14-gpu-transformer.md) for custom text,
+memory accounting, checkpoint validation and numerical tests.
+
 ## Try the residual CNN
 
 Run this command from the repository root.
@@ -257,6 +273,7 @@ run both CNN examples.
 | Tabular ML | Logistic regression, linear and RBF SVM, gradient and histogram boosting, AdaBoost, trees, forests, Extra Trees, k-NN, Gaussian naive Bayes, linear and ridge regression | Dense numeric rows in memory. Supervised CLI runs reserve a separate holdout. |
 | Feature pipelines | Imputation, numeric one-hot encoding, polynomial features, scaling, PCA, stratified folds, grid and randomized search, JSON snapshots | Missing values require explicit imputation. Snapshots up to 128 MiB. |
 | Clustering | k-means, DBSCAN, agglomerative linkage and diagonal Gaussian mixtures | Rust API. Dense linkage is for small datasets. |
+| GPU Transformer | Causal decoder training, memory pool, mixed storage and resumable checkpoints | One WGPU device, f32 arithmetic, 128 MiB checkpoint limit. |
 | Resident GPU training | Explicit f32 storage, first-order GPU tape, fused dense, attention gradients, SGD and AdamW | Requires the wgpu feature and a supported adapter. |
 | Acceleration | SIMD, blocked MatMul, Flash Attention and optional WGPU | Host-backed f32 forward kernels. GPU attention head width up to 128. First-order CPU backward for flash. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU by default. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
