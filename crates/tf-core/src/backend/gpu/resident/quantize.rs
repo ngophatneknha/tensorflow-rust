@@ -7,7 +7,7 @@ pub enum Quantization {
     Int8 = 8,
 }
 
-/// Symmetric weight-only quantization of an effective [input,output] matrix.
+/// Symmetric weight-only quantization of an effective `[input,output]` matrix.
 /// Each output channel owns its scale and a whole number of packed words.
 pub struct GpuQuantizedMatrix {
     words: GpuTensor,

@@ -91,7 +91,7 @@ impl GpuDecodeState<'_> {
             cache.reset();
         }
     }
-    /// Append a nonempty chunk and return its logits in [tokens,vocabulary] order.
+    /// Append a nonempty chunk and return its logits in `[tokens,vocabulary]` order.
     pub fn append(&mut self, tokens: &[usize]) -> Result<T> {
         let ids = self
             .model
