@@ -1,7 +1,8 @@
 use super::*;
 
 /// Momentum SGD with coupled L2, or AdamW with decoupled weight decay.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum UpdateRule {
     Sgd {
         lr: f32,
@@ -81,13 +82,13 @@ impl GpuTensor {
         for slot in slots {
             self.aligned(slot)?;
         }
-        let next = self.session.zeros(self.shape.clone())?;
-        let m = self.session.zeros(self.shape.clone())?;
+        let next = self.session.output(self.shape.clone())?;
+        let m = self.session.output(self.shape.clone())?;
         // SGD does not access the last output binding.
         let v = if adam {
-            self.session.zeros(self.shape.clone())?
+            self.session.output(self.shape.clone())?
         } else {
-            self.session.zeros([1])?
+            self.session.output([1])?
         };
         let p = [
             self.numel() as u32,

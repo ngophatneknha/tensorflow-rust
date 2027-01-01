@@ -6,9 +6,9 @@ use tf_autograd::GpuGradients;
 use tf_core::{GpuTensor, Result, UpdateRule};
 
 pub struct GpuOptimizer {
-    rule: UpdateRule,
-    step: u64,
-    states: Vec<(u64, Vec<GpuTensor>)>,
+    pub(crate) rule: UpdateRule,
+    pub(crate) step: u64,
+    pub(crate) states: Vec<(u64, Vec<GpuTensor>)>,
 }
 impl GpuOptimizer {
     pub fn new(rule: UpdateRule) -> Result<Self> {

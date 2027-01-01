@@ -3,12 +3,7 @@
 use std::{env, fs, path::Path, process::ExitCode};
 use tf_rs::{keras::*, set_global_seed};
 
-const DEMO: &str = "Sáng nay trời xanh và gió nhẹ.
-Chiều nay mây trắng bay qua đồi.
-Đêm nay trăng sáng trên sông.
-Mùa xuân hoa nở trong vườn.
-Mùa hè ve hát trên cành.
-Mùa thu lá vàng rơi bên hồ.";
+const DEMO: &str = include_str!("../../data/text-demo.txt");
 const HELP: &str = "tf-text [--train FILE | --demo | --load FILE] [OPTIONS]
 Default: fit a tiny Vietnamese corpus and continue the prompt.
   --device MODE         dense (default), cpu (flash), gpu:N (WGPU forward)

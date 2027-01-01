@@ -112,8 +112,8 @@ fn main() -> Result<()> {
   Giữ nguyên thứ tự khi gọi tiếp, tránh dùng bản clone cũ hoặc gradient cũ.
 - Đường chạy này hỗ trợ đạo hàm bậc nhất trên tập phép toán nêu trên.
   `tf-text` và API `Tensor` cũ vẫn dùng cơ chế ở [giai đoạn 6](12-acceleration.md).
-  Ví dụ GPU chưa lưu checkpoint của optimizer và chưa chuyển toàn bộ mô
-  hình sinh văn bản sang GPU.
+  Xem [giai đoạn 8](14-gpu-transformer.md) để huấn luyện decoder trên
+  GPU, lưu và khôi phục cả mô hình lẫn optimizer.
 
 ## Kiểm định
 

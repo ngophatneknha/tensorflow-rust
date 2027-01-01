@@ -7,6 +7,13 @@ use std::sync::{
 };
 use wgpu::{util::DeviceExt, Buffer, BufferUsages as Usage, ComputePipeline};
 
+mod pool;
+pub use pool::PoolStats;
+use pool::{Lease, Pool};
+mod precision;
+pub use precision::{GpuMatrix, GpuPrecision};
+mod language;
+pub use language::GpuIds;
 mod attention;
 mod update;
 pub use update::UpdateRule;
@@ -47,6 +54,11 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 struct Context {
     backend: &'static WgpuBackend,
     batch: Mutex<Batch>,
+    pool: Mutex<Pool>,
+    pack: ComputePipeline,
+    tokens: ComputePipeline,
+    norm: ComputePipeline,
+    heads: ComputePipeline,
     element: ComputePipeline,
     reduce: ComputePipeline,
     linear: ComputePipeline,
@@ -63,7 +75,7 @@ pub struct GpuSession(Arc<Context>);
 #[derive(Clone)]
 pub struct GpuTensor {
     session: GpuSession,
-    buffer: Buffer,
+    buffer: Arc<Lease>,
     shape: Shape,
     id: u64,
 }
@@ -83,6 +95,10 @@ fn grid(n: usize) -> [usize; 3] {
 }
 impl GpuSession {
     pub fn new(device: Device) -> Result<Self> {
+        Self::with_pool_limit(device, 64 * 1024 * 1024)
+    }
+    /// Maximum idle tensor storage per session. Zero disables reuse.
+    pub fn with_pool_limit(device: Device, limit_bytes: u64) -> Result<Self> {
         let Device::Gpu(i) = device else {
             return Err(fail("GPU session requires a WGPU device"));
         };
@@ -91,6 +107,11 @@ impl GpuSession {
         Ok(Self(Arc::new(Context {
             backend: b,
             batch: Default::default(),
+            pool: Mutex::new(Pool::new(limit_bytes)),
+            pack: build(include_str!("pack.wgsl"))?,
+            tokens: build(include_str!("tokens.wgsl"))?,
+            norm: build(include_str!("norm.wgsl"))?,
+            heads: build(include_str!("heads.wgsl"))?,
             element: build(include_str!("element.wgsl"))?,
             linear: build(include_str!("linear.wgsl"))?,
             reduce: build(include_str!("reduce.wgsl"))?,
@@ -113,29 +134,49 @@ impl GpuSession {
             .map_err(fail)?;
         Ok(())
     }
-    fn allocate(&self, shape: Shape, data: Option<&[f32]>) -> Result<GpuTensor> {
+    fn allocate(&self, shape: Shape, data: Option<&[f32]>, clear: bool) -> Result<GpuTensor> {
         let n = count(&shape)?;
         let b = self.0.backend;
         b.check([1; 3], n)?;
-        let usage = Usage::STORAGE | Usage::COPY_SRC;
-        let errors = b.gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let buffer = if let Some(data) = data {
-            b.gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::cast_slice(data),
-                usage,
-            })
+        // Uploads always initialize fresh storage. Queue writes could otherwise
+        // overtake earlier unsubmitted reads of a recycled buffer.
+        let recycled = if data.is_none() {
+            self.pool().take(n as u64 * 4)
         } else {
-            b.gpu.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: n as u64 * 4,
-                usage,
-                mapped_at_creation: false,
-            })
+            None
         };
-        if let Some(e) = block_on(errors.pop()) {
-            return Err(fail(e));
-        }
+        let buffer = if let Some(raw) = recycled {
+            if clear {
+                let mut batch = self.batch();
+                batch.encoder(b).clear_buffer(&raw, 0, None);
+                batch.pending += 1;
+                if batch.pending >= 64 {
+                    batch.submit(b);
+                }
+            }
+            self.lease(raw, false)
+        } else {
+            let usage = Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST;
+            let errors = b.gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let buffer = if let Some(data) = data {
+                b.gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(data),
+                    usage,
+                })
+            } else {
+                b.gpu.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: n as u64 * 4,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            if let Some(e) = block_on(errors.pop()) {
+                return Err(fail(e));
+            }
+            self.lease(buffer, true)
+        };
         Ok(GpuTensor {
             session: self.clone(),
             buffer,
@@ -151,15 +192,20 @@ impl GpuSession {
         let t = self.allocate(
             x.shape().clone(),
             Some(x.as_f32_slice().ok_or_else(|| fail("expected host data"))?),
+            false,
         )?;
         let stats = &mut self.batch().stats;
         stats.uploads += 1;
-        stats.upload_bytes += t.buffer.size();
+        stats.upload_bytes += t.buffer.raw.size();
         Ok(t)
     }
-    /// WGPU guarantees zero initialization before first use.
+    // Only for kernels that overwrite the entire logical output.
+    fn output(&self, shape: impl Into<Shape>) -> Result<GpuTensor> {
+        self.allocate(shape.into(), None, false)
+    }
+    /// Reused buffers are explicitly cleared in command order.
     pub fn zeros(&self, shape: impl Into<Shape>) -> Result<GpuTensor> {
-        self.allocate(shape.into(), None)
+        self.allocate(shape.into(), None, true)
     }
     fn dispatch(
         &self,
@@ -183,9 +229,9 @@ impl GpuSession {
         });
         let entries: Vec<_> = inputs
             .iter()
-            .map(|t| &t.buffer)
+            .map(|t| &t.buffer.raw)
             .chain([&desc])
-            .chain(outputs.iter().map(|t| &t.buffer))
+            .chain(outputs.iter().map(|t| &t.buffer.raw))
             .enumerate()
             .map(|(i, buf)| wgpu::BindGroupEntry {
                 binding: i as u32,
@@ -248,7 +294,7 @@ impl GpuTensor {
     }
     pub fn download(&self) -> Result<Tensor> {
         let b = self.session.0.backend;
-        let size = self.buffer.size();
+        let size = self.buffer.raw.size();
         let readback = b.gpu.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
@@ -259,7 +305,7 @@ impl GpuTensor {
             let mut batch = self.session.batch();
             batch
                 .encoder(b)
-                .copy_buffer_to_buffer(&self.buffer, 0, &readback, 0, size);
+                .copy_buffer_to_buffer(&self.buffer.raw, 0, &readback, 0, size);
             batch.submit(b);
             batch.stats.readbacks += 1;
             batch.stats.read_bytes += size;
@@ -273,7 +319,7 @@ impl GpuTensor {
         Ok(())
     }
     fn element(&self, b: &Self, op: u32, param: u32, shape: &Shape) -> Result<Self> {
-        let out = self.session.zeros(shape.clone())?;
+        let out = self.session.output(shape.clone())?;
         self.session.dispatch(
             &self.session.0.element,
             &[self, b],
@@ -324,7 +370,7 @@ impl GpuTensor {
         self.element(bias, 4, n as u32, &self.shape)
     }
     fn reduce(&self, rows: usize, cols: usize, scale: f32, shape: Shape) -> Result<Self> {
-        let out = self.session.zeros(shape)?;
+        let out = self.session.output(shape)?;
         self.session.dispatch(
             &self.session.0.reduce,
             &[self],
@@ -366,30 +412,7 @@ impl GpuTensor {
         tw: bool,
         relu: bool,
     ) -> Result<Self> {
-        let (&[x, y], &[u, v]) = (self.dims(), w.dims()) else {
-            return Err(fail("expected two matrices"));
-        };
-        let (m, k) = if tx { (y, x) } else { (x, y) };
-        let (inner, n) = if tw { (v, u) } else { (u, v) };
-        if inner != k || bias.is_some_and(|b| b.dims() != [n]) {
-            return Err(fail("incompatible linear dimensions"));
-        }
-        let out = self.session.zeros([m, n])?;
-        self.session.dispatch(
-            &self.session.0.linear,
-            &[self, w, bias.unwrap_or(self)],
-            &[
-                m as u32,
-                k as u32,
-                n as u32,
-                tx as u32,
-                tw as u32,
-                bias.is_some() as u32,
-                relu as u32,
-            ],
-            &[&out],
-            [n.div_ceil(16), m.div_ceil(16), 1],
-        )?;
-        Ok(out)
+        self.matrix(GpuPrecision::F32)?
+            .linear(&w.matrix(GpuPrecision::F32)?, bias, tx, tw, relu)
     }
 }

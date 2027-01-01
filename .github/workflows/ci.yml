@@ -110,15 +110,19 @@ jobs:
             cargo clippy --release --locked -p tf-core -p tf-rs -p tf-nn -p tf-autograd --features wgpu --all-targets -- -D warnings
             cargo doc --release --locked -p tf-core -p tf-rs -p tf-nn -p tf-autograd --features wgpu --no-deps
           fi
-          cargo test --release --locked -p tf-core -p tf-rs --features wgpu --test acceleration --test resident -- --nocapture --test-threads=1
-          cargo build --release --offline --locked -p tf-rs --features wgpu --bin tf-text --bin tf-accelerate --bin tf-train-gpu
+          cargo test --release --locked -p tf-core -p tf-rs --features wgpu --test acceleration --test resident --test gpu_transformer -- --nocapture --test-threads=1
+          cargo build --release --offline --locked -p tf-rs --features wgpu --bin tf-text --bin tf-accelerate --bin tf-train-gpu --bin tf-train-transformer
           suffix=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
           mkdir accelerated
-          cp "target/release/tf-text$suffix" "target/release/tf-accelerate$suffix" "target/release/tf-train-gpu$suffix" docs/13-gpu-training.md LICENSE docs/11-language.md docs/12-acceleration.md text/demo.json text/text-eval.txt accelerated/
+          cp "target/release/tf-text$suffix" "target/release/tf-accelerate$suffix" "target/release/tf-train-gpu$suffix" "target/release/tf-train-transformer$suffix" docs/14-gpu-transformer.md docs/13-gpu-training.md LICENSE docs/11-language.md docs/12-acceleration.md text/demo.json text/text-eval.txt accelerated/
           cd accelerated
           "./tf-accelerate$suffix" --list | tee ../devices.log
           if grep -q '^/GPU:0 ' ../devices.log; then
+            "./tf-train-transformer$suffix" --precision bf16 --steps 6 --save ../gpu.json | tee ../gpu.log
+            grep -q 'update_uploads=0 update_readbacks=0' ../gpu.log
+            "./tf-train-transformer$suffix" --resume ../gpu.json --demo --steps 2 | tee ../resume.log
+            grep -q 'step=8 ' ../resume.log
             for optimizer in adamw sgd; do
               "./tf-train-gpu$suffix" --optimizer "$optimizer" --steps 100 | tee "../$optimizer.log"
               grep -q 'update_uploads=0 update_readbacks=0' "../$optimizer.log"

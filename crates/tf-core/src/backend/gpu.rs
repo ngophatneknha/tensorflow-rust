@@ -392,4 +392,6 @@ impl Backend for WgpuBackend {
 }
 
 mod resident;
-pub use resident::{GpuSession, GpuStats, GpuTensor, UpdateRule};
+pub use resident::{
+    GpuIds, GpuMatrix, GpuPrecision, GpuSession, GpuStats, GpuTensor, PoolStats, UpdateRule,
+};
