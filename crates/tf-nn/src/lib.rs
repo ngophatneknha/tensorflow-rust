@@ -45,3 +45,7 @@ pub use losses::{
 pub use model::{Checkpoint, FitOptions, History, Model, Sequential};
 pub use optimizers::{Adam, Optimizer, RMSprop, SGD};
 pub use tensorboard::SummaryWriter;
+#[cfg(feature = "wgpu")]
+mod gpu_optimizer;
+#[cfg(feature = "wgpu")]
+pub use gpu_optimizer::GpuOptimizer;

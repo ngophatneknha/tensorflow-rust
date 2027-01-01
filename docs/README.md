@@ -21,6 +21,7 @@
 | [10-sequences.md](10-sequences.md) | Transformer, attention, LSTM, GRU và huấn luyện | Chạy ví dụ độc lập, truyền trạng thái, che vị trí và kiểm tra gradient |
 | [11-language.md](11-language.md) | BPE, Embedding và Transformer chỉ có decoder | Huấn luyện từ văn bản, lưu trạng thái, sinh câu và kiểm định trên CPU |
 | [12-acceleration.md](12-acceleration.md) | SIMD, MatMul, Flash Attention và WGPU | Chọn thiết bị, đo hiệu năng và đối chiếu số học |
+| [13-gpu-training.md](13-gpu-training.md) | Tensor trên GPU, gradient và bộ tối ưu | Huấn luyện mạng nhỏ, kiểm tra số lần truyền dữ liệu và gộp kernel |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Quy trình cài đặt môi trường, lệnh build/test Rust & Python (`maturin`), chuẩn kiểm chứng đạo hàm và checklist trước khi push | Dùng hàng ngày khi phát triển & test |
 
 ---

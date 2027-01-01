@@ -85,7 +85,7 @@ jobs:
           tar -czf ../tf-sequence.tar.gz *
           cd ..
           mkdir text
-          cp "target/release/tf-text$suffix" LICENSE docs/11-language.md docs/12-acceleration.md crates/tf-rs/data/text-eval.txt text/
+          cp "target/release/tf-text$suffix" LICENSE docs/11-language.md docs/12-acceleration.md docs/13-gpu-training.md crates/tf-rs/data/text-eval.txt text/
           cd text
           "./tf-text$suffix" --eval text-eval.txt --save demo.json > ../text.log
           cat ../text.log
@@ -107,17 +107,24 @@ jobs:
       - name: Validate WGPU kernels and package native accelerators
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            cargo clippy --release --locked -p tf-core -p tf-rs --features wgpu --all-targets -- -D warnings
-            cargo doc --release --locked -p tf-core -p tf-rs --features wgpu --no-deps
+            cargo clippy --release --locked -p tf-core -p tf-rs -p tf-nn -p tf-autograd --features wgpu --all-targets -- -D warnings
+            cargo doc --release --locked -p tf-core -p tf-rs -p tf-nn -p tf-autograd --features wgpu --no-deps
           fi
-          cargo test --release --locked -p tf-core -p tf-rs --features wgpu --test acceleration -- --nocapture --test-threads=1
-          cargo build --release --offline --locked -p tf-rs --features wgpu --bin tf-text --bin tf-accelerate
+          cargo test --release --locked -p tf-core -p tf-rs --features wgpu --test acceleration --test resident -- --nocapture --test-threads=1
+          cargo build --release --offline --locked -p tf-rs --features wgpu --bin tf-text --bin tf-accelerate --bin tf-train-gpu
           suffix=""
           if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
           mkdir accelerated
-          cp "target/release/tf-text$suffix" "target/release/tf-accelerate$suffix" LICENSE docs/11-language.md docs/12-acceleration.md text/demo.json text/text-eval.txt accelerated/
+          cp "target/release/tf-text$suffix" "target/release/tf-accelerate$suffix" "target/release/tf-train-gpu$suffix" docs/13-gpu-training.md LICENSE docs/11-language.md docs/12-acceleration.md text/demo.json text/text-eval.txt accelerated/
           cd accelerated
-          "./tf-accelerate$suffix" --list
+          "./tf-accelerate$suffix" --list | tee ../devices.log
+          if grep -q '^/GPU:0 ' ../devices.log; then
+            for optimizer in adamw sgd; do
+              "./tf-train-gpu$suffix" --optimizer "$optimizer" --steps 100 | tee "../$optimizer.log"
+              grep -q 'update_uploads=0 update_readbacks=0' "../$optimizer.log"
+              awk '/^train=/{split($6,a,"="); if (a[2]+0 > 0 && a[2]+0 < 0.01) ok=1} END{exit !ok}' "../$optimizer.log"
+            done
+          fi
           "./tf-accelerate$suffix" --size 65 --runs 3
           test "$("./tf-text$suffix" --device cpu --load demo.json --prompt "Sáng nay")" = "Sáng nay trời xanh và gió nhẹ."
           if [[ "$RUNNER_OS" == "Linux" ]]; then

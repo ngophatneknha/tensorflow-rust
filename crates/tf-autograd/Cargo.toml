@@ -8,3 +8,6 @@ description = "Reverse-mode automatic differentiation (tf.GradientTape & tf.Vari
 
 [dependencies]
 tf-core.workspace = true
+
+[features]
+wgpu = ["tf-core/wgpu"]

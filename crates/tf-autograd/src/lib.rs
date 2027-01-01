@@ -10,3 +10,7 @@ pub use forward::{forward_jvp, DualTensor};
 pub use op::{BackwardOp, CustomVjpFn, TensorId};
 pub use tape::GradientTape;
 pub use variable::{TrackedTensor, Variable};
+#[cfg(feature = "wgpu")]
+mod gpu;
+#[cfg(feature = "wgpu")]
+pub use gpu::{GpuGradients, GpuTape};
