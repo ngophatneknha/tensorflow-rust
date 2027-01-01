@@ -215,6 +215,9 @@ impl WgpuBackend {
         if let Some(e) = oom.or(validation) {
             return Err(fail(e));
         }
+        self.read_f32(&readback)
+    }
+    fn read_f32(&self, readback: &wgpu::Buffer) -> Result<Vec<f32>> {
         let (send, recv) = std::sync::mpsc::channel();
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |status| {
@@ -387,3 +390,6 @@ impl Backend for WgpuBackend {
         cpu::CpuBackend.max_pool2d_nhwc_backward(grad_out, argmax_indices, input_shape)
     }
 }
+
+mod resident;
+pub use resident::{GpuSession, GpuStats, GpuTensor, UpdateRule};

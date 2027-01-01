@@ -1,6 +1,6 @@
 # Tăng tốc MatMul và Flash Attention
 
-Gói `tf-accelerate` có hai chương trình chạy độc lập, một mô hình mẫu
+Gói `tf-accelerate` gồm các chương trình chạy độc lập, một mô hình mẫu
 và tập câu kiểm tra. Mã ứng dụng, tính toán CPU và phần điều phối WGPU
 đều dùng Rust. Hai shader WGSL được nhúng trong chương trình khi biên
 dịch. Máy chạy GPU cần trình điều khiển đồ họa. Không cần cài Python,
@@ -33,6 +33,8 @@ và tìm chương trình trong `target/release`. Bỏ `--features wgpu` nếu
 chỉ dùng CPU. Lần biên dịch đầu cần tải phụ thuộc.
 
 ## Chọn cách thực thi
+
+Phần này mô tả đường chạy `tf-text`. Xem thêm [huấn luyện trên GPU](13-gpu-training.md) để giữ tensor và tính gradient trên thiết bị với `tf-train-gpu`.
 
 | `tf-text --device` | Phép chiếu tuyến tính và attention | Phần còn lại |
 | --- | --- | --- |

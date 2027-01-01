@@ -15,4 +15,9 @@ tf-ml.workspace = true
 serde.workspace = true
 
 [features]
-wgpu = ["tf-core/wgpu"]
+wgpu = ["tf-core/wgpu","tf-autograd/wgpu","tf-nn/wgpu"]
+
+[[bin]]
+name = "tf-train-gpu"
+path = "src/bin/tf-train-gpu.rs"
+required-features = ["wgpu"]

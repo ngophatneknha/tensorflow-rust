@@ -150,9 +150,30 @@ WGPU executes embedded WGSL kernels via native graphics drivers. Tensors,
 backward passes and optimizer state stay on the CPU. Transfers and readback
 are included in timings, so small inputs can be faster on CPU.
 
-CI publishes `tf-accelerate` bundles with both executables and a trained
+CI publishes `tf-accelerate` bundles with the native executables and a trained
 `demo.json`. See the [Vietnamese acceleration guide](docs/12-acceleration.md)
 for supported shapes, device selection and numerical tests.
+
+## Train with GPU-resident tensors
+
+```sh
+cargo build --release --locked -p tf-rs --features wgpu --bin tf-accelerate --bin tf-train-gpu
+./target/release/tf-accelerate --list
+./target/release/tf-train-gpu --gpu 0 --optimizer adamw --steps 100
+./target/release/tf-train-gpu --gpu 0 --optimizer sgd --steps 100 --unfused
+```
+
+The GPU training example fits a two-layer network on a deterministic
+regression problem. `GpuSession` queues compute, `GpuTensor` holds f32
+device buffers, `GpuTape` differentiates recorded operations and
+`GpuOptimizer` updates GPU weights and slots. The example reports tensor
+transfers, dispatches and held-out error. Small kernel descriptors are
+counted separately. The fused dense path combines matrix multiplication,
+bias and optional ReLU. Attention backward recomputes probabilities on GPU.
+
+This API is opt-in. Existing `Tensor`, `GradientTape` and `tf-text` keep
+their host-backed behavior. See the [GPU training guide](docs/13-gpu-training.md)
+for a Rust example, capabilities and limitations.
 
 ## Try the residual CNN
 
@@ -236,6 +257,7 @@ run both CNN examples.
 | Tabular ML | Logistic regression, linear and RBF SVM, gradient and histogram boosting, AdaBoost, trees, forests, Extra Trees, k-NN, Gaussian naive Bayes, linear and ridge regression | Dense numeric rows in memory. Supervised CLI runs reserve a separate holdout. |
 | Feature pipelines | Imputation, numeric one-hot encoding, polynomial features, scaling, PCA, stratified folds, grid and randomized search, JSON snapshots | Missing values require explicit imputation. Snapshots up to 128 MiB. |
 | Clustering | k-means, DBSCAN, agglomerative linkage and diagonal Gaussian mixtures | Rust API. Dense linkage is for small datasets. |
+| Resident GPU training | Explicit f32 storage, first-order GPU tape, fused dense, attention gradients, SGD and AdamW | Requires the wgpu feature and a supported adapter. |
 | Acceleration | SIMD, blocked MatMul, Flash Attention and optional WGPU | Host-backed f32 forward kernels. GPU attention head width up to 128. First-order CPU backward for flash. |
 | Tensors | Strided views, broadcasting, slicing, masking, batched matrix multiplication, einsum, eight storage dtypes | CPU by default. Use float32 for training. Several kernels, including matmul and reductions, compute internally in float32. |
 | Differentiation | Reverse-mode tapes, nested derivatives, Jacobians, custom VJPs in Rust, forward-mode dual tensors | Higher derivatives depend on the operation. Cast and boolean masking detach gradients. Convolution and max-pool backward kernels support first derivatives. |

@@ -57,3 +57,10 @@ pub fn constant(tensor: Tensor) -> TrackedTensor {
 pub use tf_core::{flash_attention, flash_attention_backward, simd_lanes};
 #[cfg(feature = "wgpu")]
 pub use tf_core::{gpu_adapters, GpuInfo};
+
+#[cfg(feature = "wgpu")]
+pub use tf_autograd::{GpuGradients, GpuTape};
+#[cfg(feature = "wgpu")]
+pub use tf_core::{GpuSession, GpuStats, GpuTensor, UpdateRule};
+#[cfg(feature = "wgpu")]
+pub use tf_nn::GpuOptimizer;

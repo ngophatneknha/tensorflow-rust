@@ -4,6 +4,12 @@
 
 ### Native Rust
 
+- Add explicit GPU storage, command batching and transfer counters. Record
+  first-order reverse mode on device buffers for dense networks and attention.
+- Fuse matrix multiplication, bias and optional ReLU, as well as each
+  parameter's optimizer update. Include momentum SGD, AdamW and a
+  `tf-train-gpu` regression example in the accelerated CI archive.
+
 - Dispatch CPU f32 matrix multiplication to safe SIMD microkernels, with
   packed right-hand panels for large products and scalar tail handling.
 - Add optional WGPU matrix products and tiled attention, first-order

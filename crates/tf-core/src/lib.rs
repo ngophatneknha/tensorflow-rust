@@ -27,3 +27,6 @@ pub use shape::Shape;
 pub use tensor::{Tensor, TensorData};
 mod flash;
 pub use flash::{flash_attention, flash_attention_backward};
+
+#[cfg(feature = "wgpu")]
+pub use backend::gpu::{GpuSession, GpuStats, GpuTensor, UpdateRule};
