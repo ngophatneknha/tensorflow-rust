@@ -10,11 +10,16 @@ use wgpu::{util::DeviceExt, Buffer, BufferUsages as Usage, ComputePipeline};
 mod pool;
 pub use pool::PoolStats;
 use pool::{Lease, Pool};
+mod sample;
+pub use sample::GpuSampler;
+mod quantize;
+pub use quantize::{GpuQuantizedMatrix, Quantization};
 mod precision;
 pub use precision::{GpuMatrix, GpuPrecision};
 mod language;
 pub use language::GpuIds;
 mod attention;
+pub use attention::GpuKvCache;
 mod update;
 pub use update::UpdateRule;
 
@@ -56,6 +61,11 @@ struct Context {
     batch: Mutex<Batch>,
     pool: Mutex<Pool>,
     pack: ComputePipeline,
+    sample: ComputePipeline,
+    greedy: ComputePipeline,
+    quantize: ComputePipeline,
+    quantized: ComputePipeline,
+    half: std::sync::OnceLock<Result<ComputePipeline>>,
     tokens: ComputePipeline,
     norm: ComputePipeline,
     heads: ComputePipeline,
@@ -108,6 +118,17 @@ impl GpuSession {
             backend: b,
             batch: Default::default(),
             pool: Mutex::new(Pool::new(limit_bytes)),
+            half: Default::default(),
+            quantize: build(include_str!("quantize.wgsl"))?,
+            quantized: build(include_str!("quantized.wgsl"))?,
+            sample: build(concat!(
+                "const GREEDY:bool=false;\n",
+                include_str!("sample.wgsl")
+            ))?,
+            greedy: build(concat!(
+                "const GREEDY:bool=true;\n",
+                include_str!("sample.wgsl")
+            ))?,
             pack: build(include_str!("pack.wgsl"))?,
             tokens: build(include_str!("tokens.wgsl"))?,
             norm: build(include_str!("norm.wgsl"))?,

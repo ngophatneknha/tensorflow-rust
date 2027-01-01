@@ -110,7 +110,7 @@ impl Sampling {
 
 // Keep only the unfinished codepoint. A complete fallback byte vocabulary
 // guarantees a path to valid UTF-8 within the remaining token budget.
-fn continuation(pending: &[u8], bytes: &[u8], remaining: usize) -> Option<Vec<u8>> {
+pub(crate) fn continuation(pending: &[u8], bytes: &[u8], remaining: usize) -> Option<Vec<u8>> {
     let buf = [pending, bytes].concat();
     let end = match std::str::from_utf8(&buf) {
         Ok(_) => buf.len(),

@@ -20,7 +20,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>,
     let causal = dims[3] == 1u;
     let row = group.x * 8 + lane.y;
     let base = (group.y * rows + row) * d;
-    let kv = group.y * count * d;
+    let kv = group.y * dims[4] * d;
     let end = select(count, min(count, count - rows + group.x * 8 + 8), causal);
     let visible = select(count, count - rows + row + 1, causal);
     let cell = lane.y * 8 + lane.x;

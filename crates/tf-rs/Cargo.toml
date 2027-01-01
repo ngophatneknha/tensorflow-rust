@@ -23,6 +23,11 @@ path = "src/bin/tf-train-gpu.rs"
 required-features = ["wgpu"]
 
 [[bin]]
+name = "tf-generate-gpu"
+path = "src/bin/tf-generate-gpu.rs"
+required-features = ["wgpu"]
+
+[[bin]]
 name = "tf-train-transformer"
 path = "src/bin/tf-train-transformer.rs"
 required-features = ["wgpu"]

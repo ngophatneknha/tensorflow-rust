@@ -52,4 +52,4 @@ pub use gpu_optimizer::GpuOptimizer;
 #[cfg(feature = "wgpu")]
 mod gpu_transformer;
 #[cfg(feature = "wgpu")]
-pub use gpu_transformer::{GpuLanguageTrainer, GpuTokenBatch};
+pub use gpu_transformer::{GpuDecodeState, GpuDecoder, GpuLanguageTrainer, GpuTokenBatch};

@@ -55,7 +55,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         {
             let adapters = tf_rs::gpu_adapters();
             for a in &adapters {
-                println!("{} {} {} software={}", a.device, a.name, a.api, a.software);
+                println!(
+                    "{} {} {} software={} shader_f16={}",
+                    a.device, a.name, a.api, a.software, a.shader_f16
+                );
             }
             if adapters.is_empty() {
                 println!("no supported WGPU adapters");

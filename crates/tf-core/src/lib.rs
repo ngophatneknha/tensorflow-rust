@@ -30,5 +30,6 @@ pub use flash::{flash_attention, flash_attention_backward};
 
 #[cfg(feature = "wgpu")]
 pub use backend::gpu::{
-    GpuIds, GpuMatrix, GpuPrecision, GpuSession, GpuStats, GpuTensor, PoolStats, UpdateRule,
+    GpuIds, GpuKvCache, GpuMatrix, GpuPrecision, GpuQuantizedMatrix, GpuSampler, GpuSession,
+    GpuStats, GpuTensor, PoolStats, Quantization, UpdateRule,
 };

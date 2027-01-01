@@ -4,12 +4,13 @@ use std::{env, fs, path::Path, process::ExitCode, time::Instant};
 use tf_rs::{keras::*, set_global_seed, Device, GpuPrecision, GpuSession, GpuTape};
 
 const HELP: &str = "tf-train-transformer [--gpu N] [--steps N] [--demo | --train FILE]
-  --precision f32|fp16|bf16   Matrix storage (default f32)
+  --precision f32|fp16|bf16|native-fp16   Matrix storage (default f32)
+  --checkpoint-blocks         Recompute activations during backward
   --steps N                   Additional minibatch updates (default 30)
   --train FILE                UTF-8, one document per line (default Vietnamese demo)
   --save FILE                 Save a new GPU checkpoint
   --resume FILE               Restore precision and optimizer; specify --demo or --train
-  --prompt TEXT               Optional greedy generation from a CPU snapshot";
+  --prompt TEXT               Greedy generation using a GPU KV cache";
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
@@ -26,7 +27,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !seen.insert(key.clone()) {
             return Err(format!("duplicate option {key}").into());
         }
-        if key == "--demo" {
+        if key == "--demo" || key == "--checkpoint-blocks" {
             continue;
         }
         let val = args
@@ -39,8 +40,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 precision = Some(match val.as_str() {
                     "f32" => GpuPrecision::F32,
                     "fp16" => GpuPrecision::F16,
+                    "native-fp16" => GpuPrecision::NativeF16,
                     "bf16" => GpuPrecision::BF16,
-                    _ => return Err("expected f32, fp16 or bf16".into()),
+                    _ => return Err("expected f32, fp16, bf16 or native-fp16".into()),
                 })
             }
             "--train" => train = Some(val),
@@ -101,6 +103,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .to_scalar()
     };
     let initial = evaluate(&trainer)?;
+    trainer.set_gradient_checkpointing(seen.contains("--checkpoint-blocks"));
+    s.reset_peak_live_bytes();
     let before = s.stats();
     let started = Instant::now();
     for _ in 0..steps {
@@ -116,16 +120,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("non-finite loss".into());
     }
     println!("gpu={gpu} precision={:?} batches={} step={} first_batch_initial={initial:.6} first_batch_final={loss:.6}",trainer.precision(),batches.len(),trainer.step());
-    println!("update_uploads={} update_readbacks={} dispatches={} allocations={} reuses={} cached_bytes={} seconds={elapsed:.4}",
-             after.uploads-before.uploads,after.readbacks-before.readbacks,after.dispatches-before.dispatches,pool.allocations,pool.reuses,pool.cached_bytes);
+    println!("update_uploads={} update_readbacks={} dispatches={} allocations={} reuses={} cached_bytes={} seconds={elapsed:.4} peak_live_bytes={}",
+             after.uploads-before.uploads,after.readbacks-before.readbacks,after.dispatches-before.dispatches,pool.allocations,pool.reuses,pool.cached_bytes,pool.peak_live_bytes);
     if let Some(path) = save {
         trainer.save(path)?;
     }
     if let Some(prompt) = prompt {
-        let suffix =
-            trainer
-                .to_cpu()?
-                .generate(trainer.tokenizer(), &prompt, Sampling::default())?;
+        let suffix = trainer
+            .decoder(None)?
+            .generate(&prompt, Sampling::default())?;
         println!("{prompt}{suffix}");
     }
     Ok(())
